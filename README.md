@@ -175,7 +175,8 @@ the defect is in `peerDependencies`, not in the library.
 The applications are generated outside the repository, under
 `%TEMP%/ngx-signal-plus-smoke` or `$TMPDIR/ngx-signal-plus-smoke`, so the
 workspace's own `node_modules` cannot satisfy an import the published package
-should have satisfied. Override the location with `--dir=<path>`.
+should have satisfied. `--dir=<path>` uses `<path>/ngx-signal-plus-smoke`
+instead.
 
 Lanes are declared in [`scripts/smoke/targets.json`](scripts/smoke/targets.json)
 and share one application in [`scripts/smoke/app`](scripts/smoke/app). Exit code
@@ -191,10 +192,8 @@ above run locally: `library` (build, lint, format, specs, coverage) and
 `examples` (build, specs, lint, format) on Node 20.19.0, the floor declared in
 `engines`, and `smoke`, one matrix job per Angular lane, on Node 24.15.0.
 
-Only the Angular 21 lane can turn the workflow red. Angular 16 is a recorded
-expected failure until B5 is fixed, and Angular 22 is advisory until the peer
-range widens; both are annotated instead of fatal, and CI raises a notice if the
-Angular 16 lane ever starts passing. The [contributing
+The Angular 16 and 21 lanes are required. Angular 22 is advisory until the peer
+range widens, so a failure there is annotated instead of fatal. The [contributing
 guide](projects/signal-plus/CONTRIBUTING.md#continuous-integration) explains the
 reporting rules in full.
 

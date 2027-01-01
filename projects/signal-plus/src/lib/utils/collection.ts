@@ -4,20 +4,31 @@ import {
   SignalCollection,
 } from '../models/collection.model';
 import { HistoryManager } from '../managers/history-manager';
+import { _resolveScope } from '../core/scope';
 import {
-  safeLocalStorageGet,
-  safeLocalStorageSet,
-  hasLocalStorage,
-} from './platform';
+  SignalHistory,
+  SignalPlus,
+  SignalTransactionSnapshot,
+} from '../models/signal-plus.model';
+import { safeLocalStorageGet, safeLocalStorageSet } from './platform';
+import {
+  _deferTransactionPersistence,
+  _trackTransactionWrite,
+} from './transactions';
+import { cloneValue } from './values';
 
-export function spCollection<T extends Record<keyof T, unknown>>(
-  options: CollectionOptions<T>,
-): SignalCollection<T> {
+type CollectionSnapshot<T> = Pick<SignalTransactionSnapshot<T[]>, 'value'> & {
+  collectionHistory?: SignalHistory<T[]>;
+};
+
+export function spCollection<T extends object, K extends keyof T = keyof T>(
+  options: CollectionOptions<T, K>,
+): SignalCollection<T, K> {
   const idField = options.idField;
   const persistKey = options.persist;
   const withHistory = options.withHistory ?? false;
 
-  let itemsMap = new Map<T[keyof T], T>();
+  let itemsMap = new Map<T[K], T>();
   let itemsArray: T[] = [];
 
   function initializeItems(initialItems: T[]) {
@@ -33,7 +44,7 @@ export function spCollection<T extends Record<keyof T, unknown>>(
     }
   }
 
-  if (persistKey && hasLocalStorage()) {
+  if (persistKey) {
     const stored = safeLocalStorageGet(persistKey);
     if (stored) {
       try {
@@ -57,23 +68,56 @@ export function spCollection<T extends Record<keyof T, unknown>>(
   let historyManager: HistoryManager<T[]> | null = null;
 
   if (withHistory) {
-    historyManager = new HistoryManager([...itemsArray]);
+    historyManager = new HistoryManager(
+      cloneValue(itemsArray),
+      options.maxHistory,
+    );
   }
 
-  function saveToStorage() {
-    if (persistKey && hasLocalStorage()) {
-      safeLocalStorageSet(persistKey, JSON.stringify(itemsArray));
+  const participant = {
+    _scope: _resolveScope(),
+    get value() {
+      return itemsArray;
+    },
+    _getTransactionSnapshot: (): CollectionSnapshot<T> => ({
+      value: itemsArray,
+      collectionHistory: historyManager?.save(),
+    }),
+    _restoreTransactionSnapshot: ({
+      value,
+      collectionHistory,
+    }: CollectionSnapshot<T>) => {
+      itemsArray = value;
+      indexItems();
+      if (collectionHistory) {
+        historyManager?.restore(collectionHistory);
+      }
+      valueSignal.set([...itemsArray]);
+    },
+  } as unknown as SignalPlus<T[]>;
+
+  function indexItems(): void {
+    itemsMap = new Map(itemsArray.map((item) => [item[idField], item]));
+  }
+
+  function writeStorage(): void {
+    safeLocalStorageSet(persistKey!, JSON.stringify(itemsArray));
+  }
+
+  function saveToStorage(): void {
+    if (
+      persistKey &&
+      !_deferTransactionPersistence(participant, writeStorage)
+    ) {
+      writeStorage();
     }
   }
 
   function updateValue(newArray: T[]) {
-    if (historyManager) {
-      const newState = newArray.map((item) => ({ ...item }) as T);
-      historyManager.push(newState);
-      itemsArray = newState;
-    } else {
-      itemsArray = newArray;
-    }
+    _trackTransactionWrite(participant, newArray);
+    historyManager?.push(cloneValue(newArray));
+    itemsArray = newArray;
+    indexItems();
     valueSignal.set([...itemsArray]);
     saveToStorage();
   }
@@ -83,19 +127,17 @@ export function spCollection<T extends Record<keyof T, unknown>>(
     if (itemsMap.has(id)) {
       return;
     }
-    const itemCopy = { ...item } as T;
-    itemsMap.set(id, itemCopy);
-    updateValue([...itemsArray, itemCopy]);
+    updateValue([...itemsArray, { ...item } as T]);
   }
 
   function addManyItems(newItems: T[]): void {
     const toAdd: T[] = [];
+    const ids = new Set(itemsMap.keys());
     for (const item of newItems) {
       const id = item[idField];
-      if (!itemsMap.has(id)) {
-        const itemCopy = { ...item } as T;
-        itemsMap.set(id, itemCopy);
-        toAdd.push(itemCopy);
+      if (!ids.has(id)) {
+        ids.add(id);
+        toAdd.push({ ...item } as T);
       }
     }
     if (toAdd.length > 0) {
@@ -103,74 +145,49 @@ export function spCollection<T extends Record<keyof T, unknown>>(
     }
   }
 
-  function updateItem(id: T[keyof T], changes: Partial<T>): boolean {
-    const existing = itemsMap.get(id);
-    if (!existing) {
-      return false;
-    }
-    const updated = { ...existing, ...changes };
-    itemsMap.set(id, updated);
-    const index = itemsArray.findIndex((item) => item[idField] === id);
-    if (index !== -1) {
-      const newArray = [...itemsArray];
-      newArray[index] = updated;
-      updateValue(newArray);
-      return true;
-    }
-    return false;
+  function updateItem(id: T[K], changes: Partial<T>): boolean {
+    return updateManyItems([{ id, changes }]) > 0;
   }
 
   function updateManyItems(
-    updates: { id: T[keyof T]; changes: Partial<T> }[],
+    updates: { id: T[K]; changes: Partial<T> }[],
   ): number {
-    let updatedCount = 0;
     const newArray = [...itemsArray];
-    const updatedMap = new Map<T[keyof T], T>();
+    const positions = new Map(
+      itemsArray.map((item, index) => [item[idField], index]),
+    );
+    let updatedCount = 0;
 
     for (const { id, changes } of updates) {
-      const existing = itemsMap.get(id);
-      if (existing) {
-        const updated = { ...existing, ...changes };
-        updatedMap.set(id, updated);
-        const index = itemsArray.findIndex((item) => item[idField] === id);
-        if (index !== -1) {
-          newArray[index] = updated;
-          updatedCount++;
-        }
+      const position = positions.get(id);
+      if (position === undefined) {
+        continue;
       }
+      const updated = { ...newArray[position], ...changes };
+      const occupied = positions.get(updated[idField]);
+      if (occupied !== undefined && occupied !== position) {
+        continue;
+      }
+      newArray[position] = updated;
+      positions.delete(id);
+      positions.set(updated[idField], position);
+      updatedCount++;
     }
 
     if (updatedCount > 0) {
-      for (const [id, updated] of updatedMap) {
-        itemsMap.set(id, updated);
-      }
       updateValue(newArray);
     }
 
     return updatedCount;
   }
 
-  function removeItem(id: T[keyof T]): boolean {
-    if (!itemsMap.has(id)) {
-      return false;
-    }
-    itemsMap.delete(id);
-    const newArray = itemsArray.filter((item) => item[idField] !== id);
-    updateValue(newArray);
-    return true;
+  function removeItem(id: T[K]): boolean {
+    return removeManyItems([id]) > 0;
   }
 
-  function removeManyItems(ids: T[keyof T][]): number {
+  function removeManyItems(ids: T[K][]): number {
     const idsSet = new Set(ids);
-    const newArray = itemsArray.filter((item) => {
-      const id = item[idField];
-      if (idsSet.has(id)) {
-        itemsMap.delete(id);
-        return false;
-      }
-      return true;
-    });
-
+    const newArray = itemsArray.filter((item) => !idsSet.has(item[idField]));
     const removedCount = itemsArray.length - newArray.length;
     if (removedCount > 0) {
       updateValue(newArray);
@@ -179,11 +196,10 @@ export function spCollection<T extends Record<keyof T, unknown>>(
   }
 
   function clearItems(): void {
-    itemsMap.clear();
     updateValue([]);
   }
 
-  function findItemById(id: T[keyof T]): T | undefined {
+  function findItemById(id: T[K]): T | undefined {
     return itemsMap.get(id);
   }
 
@@ -222,8 +238,9 @@ export function spCollection<T extends Record<keyof T, unknown>>(
     if (!historyManager || !historyManager.canUndo) {
       return false;
     }
+    _trackTransactionWrite(participant, itemsArray);
     const previous = historyManager.undo() as T[];
-    initializeItems(previous);
+    initializeItems(cloneValue(previous));
     valueSignal.set([...itemsArray]);
     saveToStorage();
     return true;
@@ -233,8 +250,9 @@ export function spCollection<T extends Record<keyof T, unknown>>(
     if (!historyManager || !historyManager.canRedo) {
       return false;
     }
+    _trackTransactionWrite(participant, itemsArray);
     const next = historyManager.redo() as T[];
-    initializeItems(next);
+    initializeItems(cloneValue(next));
     valueSignal.set([...itemsArray]);
     saveToStorage();
     return true;

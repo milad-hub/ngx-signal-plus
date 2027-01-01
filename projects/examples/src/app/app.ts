@@ -182,6 +182,8 @@ export class App {
   public readonly boundedCounter = spCounter(5, { min: 0, max: 10 });
   public readonly username = spForm.text('', { minLength: 3, maxLength: 12 });
   public readonly contactEmail = spForm.email('');
+  public readonly isUsernameValid = signal(false);
+  public readonly isContactEmailValid = signal(false);
   public readonly searchPreset = spPresets.searchField().build();
   public readonly score = sp(50)
     .validate(spValidators.number.range(0, 100))
@@ -213,7 +215,7 @@ export class App {
   }
 
   public changeCounter(change: number): void {
-    this.counter.setValue(this.counter.value + change);
+    this.counter.setValue(Math.max(0, this.counter.value + change));
     spDebug.recordUpdate('examples-counter', this.counter.value);
     spMonitor.recordUpdate('examples-counter', 1);
   }
@@ -275,19 +277,15 @@ export class App {
   }
 
   public setUsername(value: string): void {
-    try {
-      this.username.setValue(value);
-    } catch {
-      // Validators throw on invalid input; keep the last valid value.
-    }
+    this.isUsernameValid.set(
+      this._isAccepted(() => this.username.setValue(value)),
+    );
   }
 
   public setContactEmail(value: string): void {
-    try {
-      this.contactEmail.setValue(value);
-    } catch {
-      // Validators throw on invalid input; keep the last valid value.
-    }
+    this.isContactEmailValid.set(
+      this._isAccepted(() => this.contactEmail.setValue(value)),
+    );
   }
 
   public bumpBounded(change: number): void {
@@ -346,6 +344,15 @@ export class App {
 
   public monitorState(): string {
     return String(spMonitor.exportMetrics('json'));
+  }
+
+  private _isAccepted(write: () => void): boolean {
+    try {
+      write();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private _delay(value: string): Promise<string> {

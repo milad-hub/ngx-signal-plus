@@ -588,6 +588,31 @@ describe('Signal Creation Utils', () => {
         expect(lastValue).toBe(42);
       }));
 
+      it('should start from the initial value when debounced', () => {
+        const age = spForm.number({
+          initial: 18,
+          min: 0,
+          max: 120,
+          debounce: 200,
+        });
+        expect(age.value).toBe(18);
+        expect(age.initialValue).toBe(18);
+        expect(age.isDirty()).toBe(false);
+      });
+
+      it('should clamp the initial value when debounced', () => {
+        expect(
+          spForm.number({ initial: 200, max: 120, debounce: 200 }).value,
+        ).toBe(120);
+        expect(
+          spForm.number({ initial: 0, min: -5, debounce: 200 }).value,
+        ).toBe(0);
+      });
+
+      it('should stay empty when debounced without an initial value', () => {
+        expect(spForm.number({ min: 5, debounce: 200 }).value).toBeNull();
+      });
+
       it('should handle null in debounced version', fakeAsync(() => {
         const form: SignalPlus<number | null> = spForm.number({
           debounce: 100,

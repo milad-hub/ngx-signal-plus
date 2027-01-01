@@ -122,10 +122,9 @@ describe('Reactive Queries Integration', () => {
       incrementMutation.mutate(3),
     ];
     Promise.all(promises).then((results) => {
-      expect(mutationCount).toBe(1);
-      expect(results[0]).toEqual({ value: 1 });
-      expect(results[1]).toEqual({ value: 1 });
-      expect(results[2]).toEqual({ value: 1 });
+      expect(mutationCount).toBe(3);
+      expect(results).toEqual([{ value: 1 }, { value: 3 }, { value: 6 }]);
+      expect(incrementMutation.data()).toEqual({ value: 6 });
       done();
     });
   });

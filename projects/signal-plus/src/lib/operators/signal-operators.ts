@@ -168,29 +168,23 @@ export function merge<T>(...signals: Signal<T>[]): Signal<T> {
 export function delay<T>(time: number): SignalOperator<T, T> {
   return (input: Signal<T>) => {
     const output: WritableSignal<T> = signal<T>(input());
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
     const destroyRef: DestroyRef = inject(DestroyRef);
 
     runInInjectionContext(inject(Injector), () => {
       effect(() => {
         const value: T = input();
 
-        // Clear previous timeout to prevent memory leak
-        if (timeoutId !== null) {
-          clearTimeout(timeoutId);
-        }
-
-        timeoutId = setTimeout(() => {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
           output.set(value);
-          timeoutId = null;
         }, time);
+        timers.add(timer);
       });
 
       destroyRef.onDestroy(() => {
-        if (timeoutId !== null) {
-          clearTimeout(timeoutId);
-          timeoutId = null;
-        }
+        timers.forEach((timer) => clearTimeout(timer));
+        timers.clear();
       });
     });
 
@@ -298,14 +292,14 @@ export function take<T>(count: number): SignalOperator<T> {
 
     runInInjectionContext(inject(Injector), () => {
       effect(() => {
+        if (emitCount >= count) {
+          return;
+        }
         const value: T = source();
 
         untracked(() => {
-          // Always emit until count is reached
-          if (emitCount < count) {
-            taken.set(value);
-            emitCount++;
-          }
+          taken.set(value);
+          emitCount++;
         });
       });
     });
@@ -346,14 +340,15 @@ export function debounceTime<T>(duration: number): SignalOperator<T> {
       effect(() => {
         const value: T = source();
 
-        // Skip if value hasn't changed
-        if (Object.is(value, lastValue)) {
-          return;
-        }
-
         // Clear existing timeout
         if (timeoutId !== null) {
           clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+
+        // Skip if value hasn't changed
+        if (Object.is(value, lastValue)) {
+          return;
         }
 
         // Schedule new update

@@ -1,169 +1,121 @@
-import {
-  computed,
-  DestroyRef,
-  effect,
-  EffectRef,
-  inject,
-  signal,
-  Signal,
-  untracked,
-} from '@angular/core';
+import { computed, signal, untracked, WritableSignal } from '@angular/core';
 import { InfiniteQueryResult } from './interfaces';
 import { getGlobalQueryClient } from './global-query-client';
+import { Query } from './query-cache';
 import { InfiniteQueryOptions } from './query-types';
+import { observeQuery } from './sp-query';
+
+interface NextPageRequest {
+  promise: Promise<void> | null;
+  isActive: WritableSignal<boolean>;
+}
+
+const nextPageRequests = new WeakMap<object, NextPageRequest>();
+
+function nextPageRequestOf(query: object): NextPageRequest {
+  const request = nextPageRequests.get(query) ?? {
+    promise: null,
+    isActive: signal(false),
+  };
+  nextPageRequests.set(query, request);
+  return request;
+}
 
 export function spInfiniteQuery<TData, TPageParam>(
   options: InfiniteQueryOptions<TData, TPageParam>,
 ): InfiniteQueryResult<TData> {
   const queryClient = getGlobalQueryClient();
+  const { queryKey, queryFn, initialPageParam, enabled } = options;
 
-  let destroyRef: DestroyRef | null = null;
-  try {
-    destroyRef = inject(DestroyRef, { optional: true });
-  } catch {
-    // Not in injection context
-  }
+  const getNextParam = (pages: TData[]): TPageParam | null | undefined =>
+    options.getNextPageParam(pages[pages.length - 1], pages);
 
-  const queryKey = Array.isArray(options.queryKey)
-    ? options.queryKey
-    : options.queryKey.key;
+  const isLastPage = (pages: TData[]): boolean =>
+    pages.length > 0 && (getNextParam(pages) ?? null) === null;
 
-  const pagesSignal = signal<TData[]>([]);
-  const errorSignal = signal<Error | null>(null);
-  const isLoadingSignal = signal(false);
-  const isFetchingSignal = signal(false);
-  const isFetchingNextPageSignal = signal(false);
-  const hasNextPageSignal = signal(true);
+  const countCachedPages = (): number =>
+    untracked(
+      () => queryClient.getQueryCache().get<TData[]>(queryKey)?.getState().data,
+    )?.length ?? 0;
 
-  const setPages = (pages: TData[]) => {
-    untracked(() => {
-      pagesSignal.set(pages);
-      const lastPage = pages[pages.length - 1];
-      hasNextPageSignal.set(
-        lastPage === undefined ||
-          options.getNextPageParam(lastPage, pages) !== undefined,
-      );
+  const loadPages = async (count: number): Promise<TData[]> => {
+    const pages = [await queryFn(initialPageParam)];
+    while (pages.length < count && !isLastPage(pages)) {
+      pages.push(await queryFn(getNextParam(pages) as TPageParam));
+    }
+    return pages;
+  };
+
+  const { result, query } = observeQuery<TData[]>({
+    queryKey,
+    enabled,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: undefined,
+    queryFn: () => loadPages(countCachedPages()),
+  });
+  const pages = computed(() => result.data() ?? []);
+
+  const refetch = (): Promise<void> =>
+    queryClient._whenSettled(result.refetch());
+
+  const loadNextPage = async (
+    target: Query<TData[]>,
+    request: NextPageRequest,
+  ): Promise<void> => {
+    const readPages = (): TData[] => target.getState().data ?? [];
+
+    if (readPages().length === 0) {
+      request.isActive.set(true);
+      await target.refetch();
+      return;
+    }
+    if (target.getState().isFetching) {
+      request.isActive.set(true);
+      await target.refetch().catch(() => undefined);
+    }
+    if (isLastPage(readPages())) {
+      return;
+    }
+    request.isActive.set(true);
+    await target._fetchWith(async () => {
+      const loaded = readPages();
+      const param = getNextParam(loaded) as TPageParam;
+      return [...loaded, await queryFn(param)];
     });
   };
 
-  const runPageFetch = async (pageParam: TPageParam): Promise<TData> => {
-    isFetchingSignal.set(true);
-    errorSignal.set(null);
-    try {
-      return await options.queryFn(pageParam);
-    } catch (error) {
-      errorSignal.set(error as Error);
-      throw error;
-    } finally {
-      isFetchingSignal.set(false);
+  const fetchNextPage = (): Promise<void> => {
+    const target = query();
+    const request = nextPageRequestOf(target);
+
+    if (!request.promise || !target.getState().isFetching) {
+      const promise = loadNextPage(target, request).finally(() => {
+        if (request.promise === promise) {
+          request.promise = null;
+          request.isActive.set(false);
+        }
+      });
+      request.promise = promise;
     }
+    return queryClient._whenSettled(request.promise);
   };
-
-  const refetch = async (): Promise<void> => {
-    isLoadingSignal.set(true);
-    try {
-      const firstPage = await runPageFetch(options.initialPageParam);
-      setPages([firstPage]);
-      queryClient.setQueryData(queryKey, [firstPage]);
-    } finally {
-      isLoadingSignal.set(false);
-    }
-  };
-
-  const fetchNextPage = async (): Promise<void> => {
-    const pages = pagesSignal();
-    const lastPage = pages[pages.length - 1];
-    const nextPageParam =
-      pages.length === 0
-        ? options.initialPageParam
-        : options.getNextPageParam(lastPage, pages);
-
-    if (nextPageParam === undefined) {
-      hasNextPageSignal.set(false);
-      return;
-    }
-
-    isFetchingNextPageSignal.set(true);
-    try {
-      const page = await runPageFetch(nextPageParam);
-      const nextPages = [...pagesSignal(), page];
-      setPages(nextPages);
-      queryClient.setQueryData(queryKey, nextPages);
-    } finally {
-      isFetchingNextPageSignal.set(false);
-    }
-  };
-
-  let enabledEffect: EffectRef | null = null;
-  let previousEnabledState = false;
-  let destroyed = false;
-
-  const getEnabled = (): boolean => {
-    if (typeof options.enabled === 'boolean') {
-      return options.enabled;
-    }
-    if (options.enabled) {
-      return (options.enabled as Signal<boolean>)();
-    }
-    return true;
-  };
-
-  const runIfEnabled = (): void => {
-    if (destroyed) {
-      return;
-    }
-
-    const enabled = getEnabled();
-    if (!enabled) {
-      previousEnabledState = false;
-      return;
-    }
-
-    if (previousEnabledState) {
-      return;
-    }
-
-    previousEnabledState = true;
-    const cached = queryClient.getQueryData<TData[]>(queryKey);
-    if (cached && cached.length > 0) {
-      setPages(cached);
-      return;
-    }
-
-    refetch().catch(() => undefined);
-  };
-
-  runIfEnabled();
-
-  if (destroyRef && typeof options.enabled !== 'boolean' && options.enabled) {
-    const enabled = options.enabled as Signal<boolean>;
-    enabledEffect = effect(() => {
-      enabled();
-      queueMicrotask(runIfEnabled);
-    });
-  }
-
-  const destroy = () => {
-    if (destroyed) return;
-    destroyed = true;
-    enabledEffect?.destroy();
-    enabledEffect = null;
-  };
-
-  if (destroyRef) {
-    destroyRef.onDestroy(destroy);
-  }
 
   return {
-    pages: computed(() => pagesSignal()),
-    error: computed(() => errorSignal()),
-    isLoading: computed(() => isLoadingSignal()),
-    isFetching: computed(() => isFetchingSignal()),
-    isFetchingNextPage: computed(() => isFetchingNextPageSignal()),
-    hasNextPage: computed(() => hasNextPageSignal()),
+    pages,
+    error: result.error,
+    isLoading: result.isLoading,
+    isFetching: result.isFetching,
+    isFetchingNextPage: computed(
+      () => result.isFetching() && nextPageRequestOf(query()).isActive(),
+    ),
+    hasNextPage: computed(
+      () => pages()[pages().length - 1] === undefined || !isLastPage(pages()),
+    ),
     refetch,
-    fetchNextPage,
-    destroy,
+    fetchNextPage: () => untracked(fetchNextPage),
+    destroy: result.destroy,
   };
 }
 

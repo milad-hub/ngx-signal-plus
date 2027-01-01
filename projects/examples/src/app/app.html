@@ -478,9 +478,9 @@
       </div>
       <span
         class="status-pill"
-        [class.is-valid]="username.isValid() && contactEmail.isValid()"
-        >{{ username.isValid() && contactEmail.isValid() ? 'Valid' : 'Needs
-        input' }}</span
+        [class.is-valid]="isUsernameValid() && isContactEmailValid()"
+        >{{ isUsernameValid() && isContactEmailValid() ? 'Valid' : 'Needs input'
+        }}</span
       >
     </div>
     <p class="panel-copy">
@@ -533,8 +533,8 @@
       /></label>
     </div>
     <div class="composition-results">
-      <span>Username valid: {{ username.isValid() }}</span
-      ><span>Email valid: {{ contactEmail.isValid() }}</span
+      <span>Username valid: {{ isUsernameValid() }}</span
+      ><span>Email valid: {{ isContactEmailValid() }}</span
       ><span>Search value: {{ searchPreset.value || '—' }}</span>
     </div>
   </section>

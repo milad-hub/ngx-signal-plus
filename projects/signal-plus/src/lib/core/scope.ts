@@ -21,11 +21,14 @@
  */
 
 import {
+  DestroyRef,
   EnvironmentProviders,
   Injector,
+  ProviderToken,
   inject,
   makeEnvironmentProviders,
 } from '@angular/core';
+import { DebugSignalState } from '../models/developer-experience.model';
 import { SignalMiddleware } from '../models/middleware.model';
 import { SignalPlus } from '../models/signal-plus.model';
 import {
@@ -41,6 +44,12 @@ import { QueryOptions } from '../reactive-queries/query-types';
 export interface SignalPlusScopeOptions {
   /** Default query options for the scope's own QueryClient */
   defaultQueryOptions?: Partial<QueryOptions>;
+
+  pendingTasks?: ProviderToken<PendingTaskRegistry>;
+}
+
+export interface PendingTaskRegistry {
+  add(): () => void;
 }
 
 /**
@@ -53,6 +62,12 @@ export interface SignalPlusScopeOptions {
 export class SignalPlusScope {
   readonly middleware: SignalMiddleware[] = [];
 
+  readonly debug = {
+    states: new Map<string, DebugSignalState>(),
+    owners: new Map<string, number>(),
+    isEnabled: true,
+  };
+
   readonly transaction: ScopedTransactionContext = {
     active: false,
     originalValues: new Map(),
@@ -61,6 +76,8 @@ export class SignalPlusScope {
     modifiedSet: new Set(),
     snapshots: new Map(),
     attemptedValues: new Map(),
+    deferringPersistence: false,
+    pendingPersistence: new Map(),
     startTime: null,
   };
 
@@ -72,8 +89,12 @@ export class SignalPlusScope {
   };
 
   private client: QueryClient | null = null;
+  private ownClient: QueryClient | null = null;
 
-  constructor(private readonly options: SignalPlusScopeOptions = {}) {}
+  constructor(
+    private readonly options: SignalPlusScopeOptions = {},
+    private readonly pendingTasks: PendingTaskRegistry | null = null,
+  ) {}
 
   /**
    * The scope's QueryClient, created on first use
@@ -85,6 +106,8 @@ export class SignalPlusScope {
           ? { defaultOptions: this.options.defaultQueryOptions }
           : {},
       );
+      this.ownClient = this.client;
+      this.client._trackPendingTasks(this.pendingTasks);
     }
     return this.client;
   }
@@ -94,6 +117,12 @@ export class SignalPlusScope {
    */
   setQueryClient(client: QueryClient): void {
     this.client = client;
+  }
+
+  _dispose(): void {
+    this.ownClient?._dispose();
+    this.debug.states.clear();
+    this.debug.owners.clear();
   }
 }
 
@@ -130,7 +159,14 @@ export function provideSignalPlus(
   return makeEnvironmentProviders([
     {
       provide: SignalPlusScope,
-      useFactory: () => new SignalPlusScope(options),
+      useFactory: () => {
+        const scope = new SignalPlusScope(
+          options,
+          options.pendingTasks ? inject(options.pendingTasks) : null,
+        );
+        inject(DestroyRef).onDestroy(() => scope._dispose());
+        return scope;
+      },
     },
   ]);
 }

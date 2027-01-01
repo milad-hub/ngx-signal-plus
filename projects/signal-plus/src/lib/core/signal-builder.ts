@@ -1,4 +1,5 @@
 import {
+  DestroyRef,
   EffectRef,
   Injector,
   Signal,
@@ -27,18 +28,60 @@ import {
   safeLocalStorageSet,
   safeSetTimeout,
 } from '../utils/platform';
-import { spDebug } from '../utils/debug';
-import { spMonitor } from '../utils/monitor';
+import {
+  _recordDebugUpdate,
+  _releaseDebugSignal,
+  _trackDebugSignal,
+} from '../utils/debug';
+import { guardWritable } from '../utils/guarded-writable';
+import { cloneValue, isEqual } from '../utils/values';
+import {
+  _releaseMonitoredSignal,
+  _trackMonitoredSignal,
+  spMonitor,
+} from '../utils/monitor';
 import { MiddlewareContext } from '../models/middleware.model';
 import { SpMonitorOptions } from '../models/developer-experience.model';
-import { spRunMiddleware, spRunMiddlewareError } from '../utils/middleware';
+import {
+  _runMiddlewareRollback,
+  spRunMiddleware,
+  spRunMiddlewareError,
+} from '../utils/middleware';
 import { SignalPlusScope, _resolveScope } from './scope';
 import {
   _deferBatchNotification,
+  _deferTransactionPersistence,
   _trackTransactionWrite,
 } from '../utils/transactions';
 import { SpErrorCode } from '../models/errors.model';
 import { spCreateError } from '../utils/errors';
+
+const NO_ERRORS: string[] = [];
+const UNSETTLED_INPUT_ERROR = 'Input has not been applied yet';
+
+interface StoredHistory<T> {
+  value: T;
+  history: T[];
+}
+
+function isStoredHistory<T>(data: unknown): data is StoredHistory<T> {
+  return (
+    data !== null &&
+    typeof data === 'object' &&
+    Object.keys(data).length === 2 &&
+    'value' in data &&
+    'history' in data &&
+    Array.isArray(data.history)
+  );
+}
+
+function parseStoredState<T>(stored: string): { value: T; history?: T[] } {
+  const data: unknown = JSON.parse(stored);
+  if (!isStoredHistory<T>(data)) {
+    return { value: data as T };
+  }
+  return data.history.length > 0 ? data : { value: data.value };
+}
 
 /**
  * @fileoverview Builder class for creating enhanced Angular signals
@@ -64,6 +107,7 @@ import { spCreateError } from '../utils/errors';
 export class SignalBuilder<T> {
   private readonly options: BuilderOptions<T>;
   private static monitorCounter = 0;
+  private static inputCounter = 0;
 
   /**
    * Creates a new SignalBuilder instance
@@ -122,7 +166,7 @@ export class SignalBuilder<T> {
 
   /**
    * Enables history tracking for undo/redo operations
-   * @param sizeOrPersist Optional history size (number) or persist flag (boolean)
+   * @param sizeOrPersist Optional number of states to keep, including the current one, or persist flag (boolean)
    * @returns Builder instance for chaining
    */
   withHistory(sizeOrPersist?: number | boolean): SignalBuilder<T> {
@@ -139,7 +183,7 @@ export class SignalBuilder<T> {
 
   /**
    * Enables value persistence with optional storage key
-   * @param key Optional storage key for persistence
+   * @param key Storage key. Nothing is stored without one
    * @returns Builder instance for chaining
    */
   persist(key?: string): SignalBuilder<T> {
@@ -216,6 +260,7 @@ export class SignalBuilder<T> {
     newBuilder.options.storageKey = this.options.storageKey;
     newBuilder.options.debounceTime = this.options.debounceTime;
     newBuilder.options.autoCleanup = this.options.autoCleanup;
+    newBuilder.options.errorHandlers = [...(this.options.errorHandlers ?? [])];
     newBuilder.options.monitorOptions = this.options.monitorOptions
       ? { ...this.options.monitorOptions }
       : undefined;
@@ -279,11 +324,34 @@ export class SignalBuilder<T> {
    * @returns Enhanced signal instance
    */
   build(): SignalPlus<T> {
+    return this.copy().createSignal();
+  }
+
+  private copy(): SignalBuilder<T> {
+    const { options } = this;
+    const transforms = options.transforms && [...options.transforms];
+    const copy = new SignalBuilder<T>(options.initialValue, options.source);
+    Object.assign(copy.options, options, {
+      validators: [...(options.validators ?? [])],
+      asyncValidators: Array.isArray(options.asyncValidators)
+        ? [...options.asyncValidators]
+        : options.asyncValidators,
+      errorHandlers: [...(options.errorHandlers ?? [])],
+      transforms,
+      transform: transforms
+        ? (value: T) =>
+            transforms.reduce((result, transform) => transform(result), value)
+        : options.transform,
+    });
+    return copy;
+  }
+
+  private createSignal(): SignalPlus<T> {
     // Get transform function
     const transform: Transform<T> =
       this.options.transform || ((value: T) => value);
 
-    const conditionalClone = (value: T): T => this.cloneIfNeeded(value);
+    const conditionalClone = (value: T): T => cloneValue(value);
 
     const source: Signal<T> | undefined = this.options.source;
     const writableSource = source as WritableSignal<T> | undefined;
@@ -296,31 +364,54 @@ export class SignalBuilder<T> {
     const writable: WritableSignal<T> =
       sourceIsWritable && writableSource
         ? writableSource
-        : signal<T>(structuredClone(this.options.initialValue));
+        : signal<T>(cloneValue(this.options.initialValue));
 
     // A read-only source cannot be written, so reads pass through to it
-    const readValue: () => T = source && !sourceIsWritable ? source : writable;
+    const isReadOnlySource = !!source && !sourceIsWritable;
+    const readValue: () => T = source && isReadOnlySource ? source : writable;
 
     // Stamped by every write this signal makes, so the source observer can tell
     // its own writes from one made directly on the shared source
-    let lastSyncedValue: T = writable();
+    let lastSyncedValue: T = readValue();
     let sourceObserver: EffectRef | null = null;
-    const setCell: (value: T) => void = (value: T) => {
-      lastSyncedValue = value;
+    const rejectedInputErrors: WritableSignal<string[]> = signal(NO_ERRORS);
+    const setCell = (value: T): boolean => {
+      const previous = untracked(writable);
+      rejectedInputErrors.set(NO_ERRORS);
       writable.set(value);
+      lastSyncedValue = untracked(writable);
+      return (
+        Object.is(lastSyncedValue, value) ||
+        !Object.is(lastSyncedValue, previous)
+      );
     };
     // Captured here because build() may run in an injection context while the
     // write paths below never do, and they need the same scope this signal
     // belongs to
     const scope: SignalPlusScope = _resolveScope(this.optionalInjector());
-    let previousValue: T = structuredClone(this.options.initialValue);
-    let initialValue: T = structuredClone(this.options.initialValue);
+    const resetTarget: T = cloneValue(
+      source
+        ? untracked(readValue)
+        : (this.options.defaultValue ?? this.options.initialValue),
+    );
+    const previousCell: WritableSignal<T> = signal(
+      cloneValue(this.options.initialValue),
+    );
+    const initialCell: WritableSignal<T> = signal(
+      cloneValue(this.options.initialValue),
+    );
+    const rebase = (value: T): void => {
+      initialCell.set(conditionalClone(value));
+      previousCell.set(conditionalClone(value));
+    };
     let restoredFromStorage = false;
     const history: WritableSignal<T[]> = signal([]);
     let debounceTimeout: number | undefined | null = null;
     let redoStack: T[] = [];
     let pendingValue: T | null = null;
-    let isProcessingDebounce = false;
+    let pendingDueAt = 0;
+    let pendingOrder = 0;
+    let storedAtInput: string | null = null;
     let isProcessingStorage = false;
 
     // Single cancellation point for a pending debounced update: clears the
@@ -331,14 +422,19 @@ export class SignalBuilder<T> {
         debounceTimeout = null;
       }
       pendingValue = null;
-      isProcessingDebounce = false;
+      syncStorageListener();
     };
 
     // Async validation state
     let asyncValidationTimeout: number | undefined | null = null;
     let currentValidationAbortController: AbortController | null = null;
     const isValidatingSignal: WritableSignal<boolean> = signal<boolean>(false);
-    const asyncErrorsSignal: WritableSignal<string[]> = signal<string[]>([]);
+    const asyncErrorsSignal = signal<string[]>([], { equal: Object.is });
+    const clearAsyncErrors = (): void => {
+      if (untracked(asyncErrorsSignal).length > 0) {
+        asyncErrorsSignal.set([]);
+      }
+    };
 
     const enforceHistorySize = (histArray: T[]): T[] =>
       this.limitByHistorySize(histArray, this.options.historySize);
@@ -388,31 +484,32 @@ export class SignalBuilder<T> {
       // mutation of the options object cannot affect the deferred run below.
       const asyncValidators = this.options.asyncValidators;
       if (!asyncValidators || asyncValidators.length === 0) {
-        asyncErrorsSignal.set([]);
+        clearAsyncErrors();
         isValidatingSignal.set(false);
         return;
       }
 
       // Create new abort controller for this validation run
-      currentValidationAbortController = new AbortController();
+      const controller = new AbortController();
+      currentValidationAbortController = controller;
 
       // Set validating state
       isValidatingSignal.set(true);
-      asyncErrorsSignal.set([]);
+      clearAsyncErrors();
 
       // Use a small debounce for async validation to avoid excessive API calls
       const debounceMs = 50;
 
       const executeAsyncValidation = async (): Promise<void> => {
         try {
-          if (currentValidationAbortController?.signal.aborted) {
+          if (controller.signal.aborted) {
             return;
           }
 
           const errors: string[] = [];
 
           for (const validator of asyncValidators) {
-            if (currentValidationAbortController?.signal.aborted) {
+            if (controller.signal.aborted) {
               return;
             }
 
@@ -430,19 +527,24 @@ export class SignalBuilder<T> {
             }
           }
 
-          if (!currentValidationAbortController?.signal.aborted) {
-            asyncErrorsSignal.set(errors);
+          if (!controller.signal.aborted) {
+            clearAsyncErrors();
+            if (errors.length > 0) {
+              asyncErrorsSignal.set(errors);
+            }
             isValidatingSignal.set(false);
           }
         } catch (error) {
-          if (!currentValidationAbortController?.signal.aborted) {
+          if (!controller.signal.aborted) {
             const errorMessage =
               error instanceof Error ? error.message : 'Async validation error';
             asyncErrorsSignal.set([errorMessage]);
             isValidatingSignal.set(false);
           }
         } finally {
-          asyncValidationTimeout = null;
+          if (currentValidationAbortController === controller) {
+            asyncValidationTimeout = null;
+          }
         }
       };
 
@@ -466,32 +568,27 @@ export class SignalBuilder<T> {
 
     // Initialize history with initial value
     if (this.options.enableHistory) {
-      history.set([conditionalClone(initialValue)]);
+      history.set([conditionalClone(untracked(initialCell))]);
     }
 
     // Load initial value from storage if available
     if (this.options.storageKey && isBrowser()) {
       const stored = safeLocalStorageGet(this.options.storageKey);
-      if (stored) {
+      if (stored && stored !== 'undefined') {
         try {
-          let parsedValue: T;
-          let parsedHistory: T[] | undefined;
-
-          const parsedData = JSON.parse(stored);
-          if (
-            parsedData &&
-            typeof parsedData === 'object' &&
-            'value' in parsedData
-          ) {
-            parsedValue = parsedData.value;
-            parsedHistory = parsedData.history;
-          } else {
-            parsedValue = parsedData;
-          }
+          const { value: storedValue, history: storedHistory } =
+            parseStoredState<T>(stored);
+          const parsedValue = isReadOnlySource ? readValue() : storedValue;
+          const parsedHistory =
+            isReadOnlySource &&
+            storedHistory &&
+            JSON.stringify(storedHistory[storedHistory.length - 1]) !==
+              JSON.stringify(parsedValue)
+              ? [...storedHistory, parsedValue]
+              : storedHistory;
 
           setCell(parsedValue);
-          previousValue = parsedValue;
-          initialValue = parsedValue;
+          rebase(parsedValue);
           restoredFromStorage = true;
 
           if (this.options.enableHistory && parsedHistory) {
@@ -515,31 +612,41 @@ export class SignalBuilder<T> {
         event.newValue !== null
       ) {
         try {
-          let parsedValue: T;
-          let parsedHistory: T[] | undefined;
-
-          const parsedData = JSON.parse(event.newValue);
+          if (event.storageArea && event.storageArea !== window.localStorage) {
+            return;
+          }
+          const hasPendingInput = debounceTimeout !== null;
           if (
-            parsedData &&
-            typeof parsedData === 'object' &&
-            'value' in parsedData
+            hasPendingInput &&
+            event.newValue !== safeLocalStorageGet(event.key)
           ) {
-            parsedValue = parsedData.value;
-            parsedHistory = parsedData.history;
-          } else {
-            parsedValue = parsedData;
+            return;
           }
 
-          if (isProcessingDebounce && debounceTimeout !== null) {
+          const { value: parsedValue, history: parsedHistory } =
+            parseStoredState<T>(event.newValue);
+
+          if (hasPendingInput && event.newValue !== storedAtInput) {
             clearPendingDebounce();
           }
 
-          setCell(parsedValue);
-          previousValue = parsedValue;
+          const currentValue = conditionalClone(readValue());
+          if (!setCell(parsedValue)) {
+            return;
+          }
+          previousCell.set(currentValue);
+          redoStack = [];
 
           if (this.options.enableHistory && parsedHistory) {
             history.set(
               enforceHistorySize(parsedHistory.map((v) => conditionalClone(v))),
+            );
+          } else if (
+            this.options.enableHistory &&
+            !isEqual(currentValue, parsedValue)
+          ) {
+            history.set(
+              enforceHistorySize([...history(), conditionalClone(parsedValue)]),
             );
           }
 
@@ -552,32 +659,94 @@ export class SignalBuilder<T> {
 
     // Store cleanup callback for storage listener
     let storageListenerCleanup: (() => void) | undefined;
+    let releaseOwner: (() => void) | undefined;
 
-    if (this.options.storageKey && isBrowser()) {
+    let isOwnerDestroyed = false;
+    let isStorageWatched = true;
+    let isTrackingReleased = false;
+
+    const addStorageListener = (): void => {
+      if (
+        storageListenerCleanup ||
+        isReadOnlySource ||
+        !this.options.storageKey ||
+        !isBrowser()
+      ) {
+        return;
+      }
       storageListenerCleanup = safeAddEventListener(
         'storage',
         handleStorageEvent,
       );
+    };
+
+    const removeStorageListener = (): void => {
+      storageListenerCleanup?.();
+      storageListenerCleanup = undefined;
+    };
+
+    const syncStorageListener = (): void => {
+      if (isStorageWatched || debounceTimeout !== null) {
+        addStorageListener();
+      } else {
+        removeStorageListener();
+      }
+    };
+
+    const releaseTracking = (): void => {
+      if (isTrackingReleased) {
+        return;
+      }
+      isTrackingReleased = true;
+      if (this.options.debugLabel) {
+        _releaseDebugSignal(scope, this.options.debugLabel);
+      }
+      if (monitorEnabled) {
+        _releaseMonitoredSignal(signalName);
+      }
+    };
+
+    addStorageListener();
+    if (
+      this.options.autoCleanup !== false &&
+      (storageListenerCleanup || this.options.debugLabel || monitorEnabled)
+    ) {
+      releaseOwner = this.optionalDestroyRef()?.onDestroy(() => {
+        isOwnerDestroyed = true;
+        isStorageWatched = false;
+        releaseOwner = undefined;
+        syncStorageListener();
+        releaseTracking();
+      });
     }
 
     let nextSubId = 0;
     const subscribers = new Map<number, (value: T) => void>();
     let isCleanedUp = false;
 
+    let deliveryCount = 0;
     const deliverNotification: (value: T) => void = (value: T) => {
       if (isCleanedUp) return;
+      const delivery = ++deliveryCount;
 
       if (this.options.debugLabel) {
-        spDebug.recordUpdate(this.options.debugLabel, value);
+        _recordDebugUpdate(scope, this.options.debugLabel, value);
       }
 
-      subscribers.forEach((callback: (value: T) => void) => {
+      Array.from(subscribers).forEach(([id, callback]) => {
+        if (delivery !== deliveryCount || !subscribers.has(id)) {
+          return;
+        }
         try {
           callback(value);
         } catch (error) {
           this.handleError(error as Error);
         }
       });
+
+      if (delivery !== deliveryCount || isCleanedUp) {
+        return;
+      }
 
       // Trigger async validation after subscribers are notified
       runAsyncValidation(value).catch((error) => {
@@ -601,15 +770,24 @@ export class SignalBuilder<T> {
         value,
       );
 
+    const getCurrentErrors = (): string[] => [
+      ...getValidationErrors(readValue()),
+      ...rejectedInputErrors(),
+    ];
+
     const subscribe: (callback: (value: T) => void) => () => void = (
       callback: (value: T) => void,
     ): (() => void) => {
       const subId: number = nextSubId++;
       subscribers.set(subId, callback);
+      if (!isCleanedUp) {
+        isStorageWatched = !isOwnerDestroyed;
+        syncStorageListener();
+      }
 
       // Always notify with current value immediately
       try {
-        callback(writable());
+        callback(readValue());
       } catch (error) {
         this.handleError(error as Error);
       }
@@ -619,122 +797,125 @@ export class SignalBuilder<T> {
         subscribers.delete(subId);
         if (subscribers.size === 0) {
           // Cleanup storage event listener
-          if (storageListenerCleanup) {
-            storageListenerCleanup();
-            storageListenerCleanup = undefined;
-          }
-
-          clearPendingDebounce();
+          isStorageWatched = false;
+          syncStorageListener();
         }
       };
+    };
+
+    const writeStorage = (): void => {
+      try {
+        isProcessingStorage = true;
+        const value = untracked(() => readValue());
+        const shouldStoreHistory = Boolean(
+          this.options.enableHistory && this.options.persistHistory,
+        );
+        let dataToStore: T | StoredHistory<T> = value;
+        if (shouldStoreHistory && value !== undefined) {
+          dataToStore = { value, history: untracked(() => history()) };
+        } else if (isStoredHistory(value)) {
+          dataToStore = { value, history: [value] };
+        }
+
+        const serialized = serializeWithCircularCheck(dataToStore, value);
+        safeLocalStorageSet(this.options.storageKey!, serialized);
+      } catch (error) {
+        this.handleError(error as Error);
+      } finally {
+        isProcessingStorage = false;
+      }
+    };
+
+    const persistState = (): void => {
+      if (!this.options.storageKey || !isBrowser()) {
+        return;
+      }
+      if (!_deferTransactionPersistence(signalInstance, writeStorage)) {
+        writeStorage();
+      }
     };
 
     const updateValue: (
       val: T,
       skipValidation?: boolean,
       skipTransform?: boolean,
-    ) => void = (val: T, skipValidation = false, skipTransform = false) => {
+      onRejected?: (error: Error) => void,
+      replaced?: { value: T },
+    ) => void = (
+      val: T,
+      skipValidation = false,
+      skipTransform = false,
+      onRejected?: (error: Error) => void,
+      replaced?: { value: T },
+    ) => {
+      const currentValue: T = replaced ? replaced.value : readValue();
       try {
         // Apply transform first
-        let transformedValue: T = val;
-        if (transform && !skipTransform) {
-          try {
-            transformedValue = transform(val);
-          } catch (error) {
-            this.handleError(error as Error);
-            throw error;
-          }
-        }
+        const transformedValue: T = skipTransform ? val : transform(val);
 
         // Then validate the transformed value
         if (!skipValidation) {
           const validationErrors = getValidationErrors(transformedValue);
           if (validationErrors.length > 0) {
-            const error = new Error(validationErrors[0]);
-            this.handleError(error);
-            throw error;
+            throw new Error(validationErrors[0]);
           }
         }
 
         // Check if value is distinct
-        let hasChanged = true;
-        if (this.options.distinctUntilChanged) {
-          try {
-            const currentValueStr: string = JSON.stringify(writable());
-            const newValueStr: string = JSON.stringify(transformedValue);
-            hasChanged = currentValueStr !== newValueStr;
-
-            if (!hasChanged) {
-              return;
-            }
-          } catch {
-            hasChanged = true;
+        if (
+          this.options.distinctUntilChanged &&
+          isEqual(currentValue, transformedValue)
+        ) {
+          if (!replaced && debounceTimeout !== null) {
+            _trackTransactionWrite(signalInstance, val);
+            clearPendingDebounce();
           }
+          rejectedInputErrors.set(NO_ERRORS);
+          return;
         }
 
-        // Only update if value has changed
-        if (hasChanged) {
-          const oldValue = conditionalClone(writable());
-          spRunMiddleware(
-            createMiddlewareContext(
-              oldValue,
+        const oldValue = conditionalClone(currentValue);
+        spRunMiddleware(
+          createMiddlewareContext(oldValue, conditionalClone(transformedValue)),
+          scope,
+        );
+
+        const monitorStart =
+          monitorEnabled && trackPerformance ? performance.now() : 0;
+
+        _trackTransactionWrite(signalInstance, val);
+        if (!replaced) {
+          clearPendingDebounce();
+        }
+        if (!setCell(transformedValue)) {
+          return;
+        }
+        previousCell.set(oldValue);
+
+        if (this.options.enableHistory) {
+          redoStack = [];
+          history.set(
+            enforceHistorySize([
+              ...history(),
               conditionalClone(transformedValue),
-            ),
-            scope,
+            ]),
           );
+        }
 
-          const monitorStart =
-            monitorEnabled && trackPerformance ? performance.now() : 0;
+        persistState();
 
-          previousValue = oldValue;
-          setCell(transformedValue);
+        if (monitorEnabled) {
+          const duration = trackPerformance
+            ? performance.now() - monitorStart
+            : 0;
+          spMonitor.recordUpdate(signalName, duration);
+        }
 
-          if (this.options.enableHistory && !isProcessingDebounce) {
-            redoStack = [];
-            const currentHistory: T[] = history();
-            const newHistory = [
-              ...currentHistory,
-              conditionalClone(transformedValue),
-            ];
-
-            history.set(enforceHistorySize(newHistory));
-          }
-
-          if (this.options.storageKey && isBrowser()) {
-            try {
-              isProcessingStorage = true;
-              const shouldStoreHistory = Boolean(
-                this.options.enableHistory && this.options.persistHistory,
-              );
-              const dataToStore: T | { value: T; history: T[] } =
-                shouldStoreHistory
-                  ? { value: transformedValue, history: history() }
-                  : transformedValue;
-
-              const serialized = serializeWithCircularCheck(
-                dataToStore,
-                transformedValue,
-              );
-              safeLocalStorageSet(this.options.storageKey, serialized);
-            } catch (error) {
-              this.handleError(error as Error);
-            } finally {
-              isProcessingStorage = false;
-            }
-          }
-
-          if (monitorEnabled) {
-            const duration = trackPerformance
-              ? performance.now() - monitorStart
-              : 0;
-            spMonitor.recordUpdate(signalName, duration);
-          }
-
-          if (!isCleanedUp) {
-            notifySubscribers(transformedValue);
-          }
+        if (!isCleanedUp) {
+          notifySubscribers(transformedValue);
         }
       } catch (error) {
+        onRejected?.(error as Error);
         this.handleError(error as Error);
         throw error;
       }
@@ -743,18 +924,20 @@ export class SignalBuilder<T> {
     // Set initial value without applying transforms. A source-backed signal is
     // seeded from the live source instead, so a change made between enhance()
     // and build() is not overwritten by the value captured at enhance() time.
-    if (sourceIsWritable && !restoredFromStorage) {
-      initialValue = writable();
-      previousValue = writable();
-    } else {
-      setCell(initialValue);
+    if (source && !restoredFromStorage) {
+      rebase(untracked(readValue));
+      if (this.options.enableHistory) {
+        history.set([conditionalClone(untracked(readValue))]);
+      }
+    } else if (!restoredFromStorage) {
+      setCell(conditionalClone(untracked(initialCell)));
     }
 
     if (this.options.debugLabel) {
-      spDebug.trackSignal(this.options.debugLabel, writable());
+      _trackDebugSignal(scope, this.options.debugLabel, readValue());
     }
     if (monitorEnabled) {
-      spMonitor.trackSignal(signalName);
+      _trackMonitoredSignal(signalName, monitorOptions?.slowThresholdMs);
     }
 
     // A write that cannot reach the source would silently desynchronise the two
@@ -762,9 +945,67 @@ export class SignalBuilder<T> {
       if (source && !sourceIsWritable) {
         throw spCreateError(SpErrorCode.SRC_001, {
           signalName,
-          currentValue: writable(),
+          currentValue: readValue(),
         });
       }
+    };
+
+    const readLatestInput = (): T =>
+      debounceTimeout === null ? readValue() : (pendingValue as T);
+
+    const stagePendingValue = (): (() => void) =>
+      untracked(() => {
+        const committedValue = writable();
+        const stagedValue = transform(pendingValue as T);
+        const [message] = getValidationErrors(stagedValue);
+        if (message !== undefined) {
+          throw new Error(message);
+        }
+        writable.set(stagedValue);
+        return () => writable.set(committedValue);
+      });
+
+    const commitPendingValue = (): void => {
+      const unsettledErrors: string[] = [UNSETTLED_INPUT_ERROR];
+      // Every cancellation path clears this timer synchronously, so a
+      // firing callback always has a legitimate pending value (which
+      // may itself be null for nullable T).
+      const finalValue = pendingValue as T;
+      _trackTransactionWrite(signalInstance, finalValue);
+      pendingValue = null;
+      debounceTimeout = null;
+      syncStorageListener();
+
+      rejectedInputErrors.set(unsettledErrors);
+      updateValue(finalValue, false, false, (error) => {
+        if (untracked(rejectedInputErrors) === unsettledErrors) {
+          rejectedInputErrors.set([error.message]);
+        }
+      });
+    };
+
+    const commitWhenDue = (): void => {
+      try {
+        commitPendingValue();
+      } catch (error) {
+        if (!this.options.errorHandlers?.length) {
+          throw error;
+        }
+      }
+    };
+
+    const schedulePendingValue = (value: T): void => {
+      pendingValue = value;
+      pendingDueAt = Date.now() + this.options.debounceTime!;
+      pendingOrder = SignalBuilder.inputCounter++;
+      storedAtInput = this.options.storageKey
+        ? safeLocalStorageGet(this.options.storageKey)
+        : null;
+      debounceTimeout = safeSetTimeout(
+        commitWhenDue,
+        this.options.debounceTime!,
+      );
+      syncStorageListener();
     };
 
     const processValue: (value: T) => void = (value: T) => {
@@ -775,37 +1016,16 @@ export class SignalBuilder<T> {
 
       assertSourceWritable();
 
-      _trackTransactionWrite(signalInstance, value);
-
-      // Clear existing debounce timeout
-      if (debounceTimeout !== null) {
-        safeClearTimeout(debounceTimeout);
-        debounceTimeout = null;
-      }
-
       try {
         // Handle debounce
-        if (this.options.debounceTime && this.options.debounceTime > 0) {
-          isProcessingDebounce = true;
-          pendingValue = value;
-          debounceTimeout = safeSetTimeout(() => {
-            try {
-              // Every cancellation path clears this timer synchronously, so a
-              // firing callback always has a legitimate pending value (which
-              // may itself be null for nullable T).
-              const finalValue = pendingValue as T;
-              pendingValue = null;
-              isProcessingDebounce = false;
-
-              updateValue(finalValue);
-            } catch (error) {
-              this.handleError(error as Error);
-              throw error;
-            } finally {
-              debounceTimeout = null;
-              isProcessingDebounce = false;
-            }
-          }, this.options.debounceTime);
+        if (
+          this.options.debounceTime &&
+          this.options.debounceTime > 0 &&
+          isBrowser()
+        ) {
+          _trackTransactionWrite(signalInstance, value);
+          clearPendingDebounce();
+          schedulePendingValue(value);
         } else {
           updateValue(value);
         }
@@ -813,12 +1033,11 @@ export class SignalBuilder<T> {
         spRunMiddlewareError(
           error as Error,
           createMiddlewareContext(
-            conditionalClone(writable()),
+            conditionalClone(readValue()),
             conditionalClone(value),
           ),
           scope,
         );
-        this.handleError(error as Error);
         throw error;
       }
     };
@@ -828,25 +1047,27 @@ export class SignalBuilder<T> {
         return readValue();
       },
       get previousValue() {
-        return previousValue;
+        return untracked(previousCell);
       },
       get initialValue() {
-        return initialValue;
+        return untracked(initialCell);
       },
       signal: computed(() => readValue()),
-      writable,
+      writable: sourceIsWritable
+        ? writable
+        : guardWritable(writable, processValue, readLatestInput),
       set: processValue,
       setValue: processValue,
       update: (fn: (current: T) => T) => {
         let newValue: T;
         try {
-          newValue = fn(writable());
+          newValue = fn(readLatestInput());
         } catch (error) {
           spRunMiddlewareError(
             error as Error,
             createMiddlewareContext(
-              conditionalClone(writable()),
-              conditionalClone(writable()),
+              conditionalClone(readValue()),
+              conditionalClone(readValue()),
             ),
             scope,
           );
@@ -857,155 +1078,116 @@ export class SignalBuilder<T> {
         processValue(newValue);
       },
       reset: () => {
+        if (isCleanedUp) {
+          return;
+        }
+
         try {
-          // Clear any pending debounce timeout to prevent race conditions
-          clearPendingDebounce();
-
-          // Reset to initial untransformed value and apply transform
-          const resetValue: T =
-            this.options.defaultValue ?? this.options.initialValue;
-
           assertSourceWritable();
+
+          const resetValue: T = transform(conditionalClone(resetTarget));
+          const currentValue: T = conditionalClone(readValue());
 
           _trackTransactionWrite(signalInstance, resetValue);
 
-          // Clear history and redo stack
+          // Clear any pending debounce timeout to prevent race conditions
+          clearPendingDebounce();
+
+          if (!setCell(resetValue)) {
+            return;
+          }
+          previousCell.set(currentValue);
+          initialCell.set(conditionalClone(resetValue));
           redoStack = [];
           if (this.options.enableHistory) {
-            history.set([]);
+            history.set([conditionalClone(resetValue)]);
           }
 
-          // Process the reset value through normal update flow, but skip validation
-          try {
-            // Apply transform first
-            let transformedValue: T = resetValue;
-            if (transform) {
-              transformedValue = transform(resetValue);
-            }
+          // Handle storage
+          persistState();
 
-            // Update signal state
-            previousValue = conditionalClone(writable());
-            setCell(transformedValue);
-
-            // Update history
-            if (this.options.enableHistory) {
-              history.set([conditionalClone(transformedValue)]);
-            }
-
-            // Handle storage
-            if (this.options.storageKey && isBrowser()) {
-              try {
-                isProcessingStorage = true;
-                const shouldStoreHistory = Boolean(
-                  this.options.enableHistory && this.options.persistHistory,
-                );
-                const dataToStore: T | { value: T; history: T[] } =
-                  shouldStoreHistory
-                    ? { value: transformedValue, history: [transformedValue] }
-                    : transformedValue;
-
-                const serialized = serializeWithCircularCheck(
-                  dataToStore,
-                  transformedValue,
-                );
-                safeLocalStorageSet(this.options.storageKey, serialized);
-              } catch (error) {
-                this.handleError(error as Error);
-              } finally {
-                isProcessingStorage = false;
-              }
-            }
-
-            // Notify subscribers
-            notifySubscribers(transformedValue);
-          } catch (error) {
-            this.handleError(error as Error);
-            throw error;
-          }
+          // Notify subscribers
+          notifySubscribers(resetValue);
         } catch (error) {
           this.handleError(error as Error);
           throw error;
         }
       },
-      validate: () => {
-        return getValidationErrors(writable()).length === 0;
-      },
-      errors: computed(() => getValidationErrors(writable())),
-      isValid: computed(() => {
-        return getValidationErrors(writable()).length === 0;
-      }),
+      validate: () => getCurrentErrors().length === 0,
+      errors: computed(() => getCurrentErrors()),
+      isValid: computed(() => getCurrentErrors().length === 0),
       isValidating: computed(() => isValidatingSignal()),
       asyncErrors: computed(() => asyncErrorsSignal()),
-      isDirty: computed(() => {
-        try {
-          return JSON.stringify(writable()) !== JSON.stringify(initialValue);
-        } catch {
-          return writable() !== initialValue;
-        }
-      }),
-      hasChanged: computed(() => {
-        try {
-          const currentValue: string = JSON.stringify(writable());
-          const prevValue: string = JSON.stringify(previousValue);
-          return this.options.distinctUntilChanged
-            ? currentValue !== prevValue &&
-                currentValue !== JSON.stringify(writable())
-            : currentValue !== prevValue;
-        } catch {
-          return writable() !== previousValue;
-        }
-      }),
+      isDirty: computed(() => !isEqual(readValue(), initialCell())),
+      hasChanged: computed(() => !isEqual(readValue(), previousCell())),
       history: computed(() => (this.options.enableHistory ? history() : [])),
       undo: () => {
-        if (!this.options.enableHistory || history().length <= 1) return;
+        if (isCleanedUp || !this.options.enableHistory) return;
+
+        const currentHistory: T[] = history();
+        if (currentHistory.length <= 1) {
+          if (debounceTimeout !== null) {
+            _trackTransactionWrite(signalInstance, readValue());
+            clearPendingDebounce();
+          }
+          return;
+        }
+
+        const currentValue: T = conditionalClone(readValue());
+        const restoredValue: T = conditionalClone(
+          currentHistory[currentHistory.length - 2],
+        );
+
+        assertSourceWritable();
+
+        _trackTransactionWrite(signalInstance, restoredValue);
 
         // Clear any pending debounce timeout to prevent race conditions
         clearPendingDebounce();
 
-        // Get current value
-        const currentValue: T = writable();
-
-        // Get the previous value from history
-        const currentHistory: T[] = history();
-        const previousValue: T = currentHistory[currentHistory.length - 2];
-
-        assertSourceWritable();
-
-        _trackTransactionWrite(signalInstance, previousValue);
+        if (!setCell(restoredValue)) return;
+        previousCell.set(currentValue);
 
         // Move current value to redo stack
         redoStack.push(conditionalClone(currentValue));
         // Enforce redo stack size limit
         redoStack = enforceRedoStackSize(redoStack);
 
-        // Update history and current value
         history.set(currentHistory.slice(0, -1));
-        setCell(conditionalClone(previousValue));
+        persistState();
 
         // Notify subscribers
-        notifySubscribers(previousValue);
+        notifySubscribers(restoredValue);
       },
       redo: () => {
-        if (!this.options.enableHistory || redoStack.length === 0) return;
-
-        // Clear any pending debounce timeout to prevent race conditions
-        clearPendingDebounce();
+        if (
+          isCleanedUp ||
+          !this.options.enableHistory ||
+          redoStack.length === 0
+        ) {
+          return;
+        }
 
         // Get the value to redo
-        const valueToRedo: T = redoStack[redoStack.length - 1] as T;
+        const valueToRedo: T = conditionalClone(
+          redoStack[redoStack.length - 1],
+        );
+        const currentValue: T = conditionalClone(readValue());
 
         assertSourceWritable();
 
         _trackTransactionWrite(signalInstance, valueToRedo);
 
+        // Clear any pending debounce timeout to prevent race conditions
+        clearPendingDebounce();
+
+        if (!setCell(valueToRedo)) return;
+        previousCell.set(currentValue);
         redoStack.pop();
 
         // Add it to history
-        const currentHistory: T[] = history();
-        history.set([...currentHistory, conditionalClone(valueToRedo)]);
-
-        // Set the value
-        setCell(conditionalClone(valueToRedo));
+        history.set([...history(), conditionalClone(valueToRedo)]);
+        persistState();
 
         // Notify subscribers
         notifySubscribers(valueToRedo);
@@ -1017,7 +1199,7 @@ export class SignalBuilder<T> {
         const computedSignal: Signal<R> = computed(() => {
           try {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            let value: any = writable();
+            let value: any = readValue();
             for (const op of operators) {
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               const intermediateSignal: WritableSignal<any> = signal(value);
@@ -1046,7 +1228,7 @@ export class SignalBuilder<T> {
         const result: SignalPlus<R> = resultBuilder.build();
 
         // Subscribe to source changes
-        signalInstance.subscribe(() => {
+        const unsubscribe = signalInstance.subscribe(() => {
           try {
             result.setValue(computedSignal());
           } catch (error) {
@@ -1054,6 +1236,11 @@ export class SignalBuilder<T> {
             throw error;
           }
         });
+        const destroyResult = result.destroy;
+        result.destroy = () => {
+          unsubscribe();
+          destroyResult();
+        };
 
         return result;
       },
@@ -1085,6 +1272,7 @@ export class SignalBuilder<T> {
         // Step 1: Mark as cleaned up (must be first to prevent operations during cleanup)
         safeCleanup('Set cleanup flag', () => {
           isCleanedUp = true;
+          isStorageWatched = false;
         });
 
         // Step 2: Clear all subscribers
@@ -1100,11 +1288,12 @@ export class SignalBuilder<T> {
 
         // Step 3: Cleanup storage event listener
         safeCleanup('Cleanup storage listener', () => {
-          if (storageListenerCleanup) {
-            storageListenerCleanup();
-            storageListenerCleanup = undefined;
-          }
+          releaseOwner?.();
+          releaseOwner = undefined;
+          removeStorageListener();
         });
+
+        safeCleanup('Release debug and monitor records', releaseTracking);
 
         // Step 4: Clear any pending debounce timeout
         safeCleanup('Clear debounce timeout', clearPendingDebounce);
@@ -1120,7 +1309,7 @@ export class SignalBuilder<T> {
             currentValidationAbortController = null;
           }
           isValidatingSignal.set(false);
-          asyncErrorsSignal.set([]);
+          clearAsyncErrors();
         });
 
         // Step 5: Clear pending value
@@ -1197,6 +1386,22 @@ export class SignalBuilder<T> {
         // Clear any pending debounce timeout without destroying the signal
         clearPendingDebounce();
       },
+      _flushPendingOperations: () => {
+        if (debounceTimeout !== null) {
+          safeClearTimeout(debounceTimeout);
+          commitPendingValue();
+        }
+      },
+      _getPendingInput: () =>
+        debounceTimeout === null
+          ? undefined
+          : {
+              value: pendingValue as T,
+              dueAt: pendingDueAt,
+              order: pendingOrder,
+              stage: stagePendingValue,
+              reportRejection: (error) => this.handleError(error),
+            },
       _setValueImmediate: (value: T) => {
         // First clear any pending operations
         clearPendingDebounce();
@@ -1223,10 +1428,7 @@ export class SignalBuilder<T> {
         }
 
         // Update persistence if enabled
-        if (this.options.storageKey) {
-          const storageValue: string = JSON.stringify(transformedValue);
-          safeLocalStorageSet(this.options.storageKey, storageValue);
-        }
+        persistState();
 
         // Notify subscribers immediately
         subscribers.forEach((callback) => callback(transformedValue));
@@ -1239,25 +1441,55 @@ export class SignalBuilder<T> {
         }
       },
       _getTransactionSnapshot: () => ({
-        value: writable(),
+        value: readValue(),
         history: this.options.enableHistory ? [...history()] : [],
         redo: [...redoStack],
+        previousValue: untracked(previousCell),
+        initialValue: untracked(initialCell),
+        rejectedErrors: rejectedInputErrors(),
+        pendingInput:
+          debounceTimeout === null
+            ? undefined
+            : { value: pendingValue as T, storedAtInput },
       }),
-      _restoreTransactionSnapshot: (snapshot: SignalTransactionSnapshot<T>) => {
+      _restoreTransactionSnapshot: (
+        snapshot: SignalTransactionSnapshot<T>,
+        persist = false,
+      ) => {
         clearPendingDebounce();
 
+        const attemptedValue = readValue();
         setCell(snapshot.value);
+        previousCell.set(snapshot.previousValue);
+        initialCell.set(snapshot.initialValue);
+        rejectedInputErrors.set(snapshot.rejectedErrors ?? NO_ERRORS);
         if (this.options.enableHistory) {
           history.set([...snapshot.history]);
         }
         redoStack = [...snapshot.redo];
+        if (snapshot.pendingInput && !isCleanedUp) {
+          schedulePendingValue(snapshot.pendingInput.value);
+          storedAtInput = snapshot.pendingInput.storedAtInput;
+        }
+        if (persist) {
+          persistState();
+        }
+        if (!Object.is(attemptedValue, snapshot.value)) {
+          _runMiddlewareRollback(
+            createMiddlewareContext(
+              conditionalClone(attemptedValue),
+              conditionalClone(snapshot.value),
+            ),
+            scope,
+          );
+        }
 
         notifySubscribers(snapshot.value);
       },
     };
 
-    if (sourceIsWritable && source) {
-      lastSyncedValue = writable();
+    if (source) {
+      lastSyncedValue = readValue();
       const injector: Injector | null = this.optionalInjector();
 
       // Without an injector there is nothing to own an effect. Reads still see
@@ -1276,11 +1508,8 @@ export class SignalBuilder<T> {
               // in the cell. Transform is skipped deliberately: re-transforming
               // would write a different value back and never settle.
               const priorValue = lastSyncedValue;
-              updateValue(next, true, true);
-
-              // updateValue reads the cell for the old value, which the source
-              // has already overwritten, so restore the one actually replaced
-              previousValue = priorValue;
+              lastSyncedValue = next;
+              updateValue(next, true, true, undefined, { value: priorValue });
             });
           },
           { injector },
@@ -1299,25 +1528,18 @@ export class SignalBuilder<T> {
     }
   }
 
-  private cloneIfNeeded<V>(value: V): V {
-    const type = typeof value;
-    if (
-      type === 'string' ||
-      type === 'number' ||
-      type === 'boolean' ||
-      value === null ||
-      value === undefined
-    ) {
-      return value;
+  private optionalDestroyRef(): DestroyRef | null {
+    try {
+      return inject(DestroyRef, { optional: true });
+    } catch {
+      return null;
     }
-    return structuredClone(value);
   }
 
   private limitByHistorySize<V>(values: V[], historySize?: number): V[] {
-    if (historySize && values.length > historySize) {
-      return values.slice(-historySize);
-    }
-    return values;
+    return historySize === undefined
+      ? values
+      : values.slice(-Math.max(historySize, 1));
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

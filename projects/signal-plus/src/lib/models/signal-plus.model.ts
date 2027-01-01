@@ -2,6 +2,16 @@ import { Signal, WritableSignal } from '@angular/core';
 import type { SignalPlusScope } from '../core/scope';
 import { SpMonitorOptions } from './developer-experience.model';
 
+type PipeOperator<T, R> = (signal: Signal<T>) => Signal<R>;
+
+export interface PendingInput<T> {
+  value: T;
+  dueAt: number;
+  order: number;
+  stage: () => () => void;
+  reportRejection: (error: Error) => void;
+}
+
 /**
  * Function signature for async validators
  * @template T - The type of value being validated
@@ -166,7 +176,7 @@ export interface BuilderOptions<T> {
   distinctUntilChanged?: boolean;
   /** Enable undo/redo history. Requires more memory when true */
   enableHistory?: boolean;
-  /** Maximum size of history stack. Defaults to unlimited if not specified */
+  /** Number of states to keep, including the current one. Unlimited if not specified */
   historySize?: number;
   /** Enable automatic resource cleanup on destroy */
   autoCleanup?: boolean;
@@ -278,13 +288,13 @@ export interface ReadonlySignalPlus<T> {
 
   /**
    * Reverts to previous value
-   * @throws {Error} If no history or at start of history
+   * Does nothing without history or at the start of it
    */
   undo(): void;
 
   /**
    * Restores previously undone value
-   * @throws {Error} If no future values available
+   * Does nothing when no value was undone
    */
   redo(): void;
 
@@ -295,10 +305,9 @@ export interface ReadonlySignalPlus<T> {
    * @returns Cleanup function to unsubscribe
    *
    * @remarks
-   * **Automatic Cleanup:** When the last subscriber unsubscribes, the signal automatically:
-   * - Removes storage event listeners (for `localStorage` synchronization)
-   * - Clears debounce/throttle timers
-   * - Cleans up pending operations
+   * **Automatic Cleanup:** When the last subscriber unsubscribes, the signal removes its storage
+   * event listener (for `localStorage` synchronization). A write still waiting for its debounce
+   * is applied and stored when its delay ends. `destroy()` drops it.
    *
    * **Re-subscription:** After automatic cleanup, you can subscribe again and the signal
    * will reinitialize its resources as needed.
@@ -355,6 +364,10 @@ export interface ReadonlySignalPlus<T> {
    */
   _clearPendingOperations?(): void;
 
+  _flushPendingOperations?(): void;
+
+  _getPendingInput?(): PendingInput<T> | undefined;
+
   /**
    * @internal
    * Sets value immediately bypassing debounce, validation, and normal flow
@@ -384,7 +397,10 @@ export interface ReadonlySignalPlus<T> {
    * Used internally by transaction rollback
    * @param snapshot - The snapshot to restore
    */
-  _restoreTransactionSnapshot?(snapshot: SignalTransactionSnapshot<T>): void;
+  _restoreTransactionSnapshot?(
+    snapshot: SignalTransactionSnapshot<T>,
+    persist?: boolean,
+  ): void;
 
   /**
    * @internal
@@ -402,6 +418,11 @@ export interface SignalTransactionSnapshot<T> {
   value: T;
   history: T[];
   redo: T[];
+  previousValue: T;
+  initialValue: T;
+  rejectedErrors?: string[];
+  isInputRejected?: boolean;
+  pendingInput?: { value: T; storedAtInput: string | null };
 }
 
 export interface SignalPlus<T> extends ReadonlySignalPlus<T> {
@@ -447,6 +468,22 @@ export interface SignalPlus<T> extends ReadonlySignalPlus<T> {
    * )
    * ```
    */
+  pipe<A>(first: PipeOperator<T, A>): SignalPlus<A>;
+  pipe<A, B>(
+    first: PipeOperator<T, A>,
+    second: PipeOperator<A, B>,
+  ): SignalPlus<B>;
+  pipe<A, B, C>(
+    first: PipeOperator<T, A>,
+    second: PipeOperator<A, B>,
+    third: PipeOperator<B, C>,
+  ): SignalPlus<C>;
+  pipe<A, B, C, D>(
+    first: PipeOperator<T, A>,
+    second: PipeOperator<A, B>,
+    third: PipeOperator<B, C>,
+    fourth: PipeOperator<C, D>,
+  ): SignalPlus<D>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   pipe<R>(...operators: any[]): SignalPlus<R>;
 }

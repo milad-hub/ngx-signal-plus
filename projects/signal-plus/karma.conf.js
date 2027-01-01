@@ -34,7 +34,10 @@ module.exports = function (config) {
         { type: 'text-summary' },
         { type: 'json-summary' },
         { type: 'json' }
-      ]
+      ],
+      check: {
+        global: { statements: 95, branches: 90, functions: 95, lines: 95 }
+      }
     },
     reporters: ['progress', 'kjhtml'],
     port: 9876,

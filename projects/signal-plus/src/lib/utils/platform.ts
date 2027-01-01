@@ -118,7 +118,7 @@ export function hasLocalStorage(): boolean {
  * ```
  */
 export function safeLocalStorageGet(key: string): string | null {
-  if (!hasLocalStorage()) {
+  if (!isBrowser()) {
     return null;
   }
 
@@ -133,7 +133,7 @@ export function safeLocalStorageGet(key: string): string | null {
  * Safely sets a value in localStorage
  *
  * @param key Storage key
- * @param value Value to store
+ * @param value Value to store. The key is removed when it is undefined
  * @returns True if successful, false otherwise
  *
  * @remarks
@@ -167,8 +167,15 @@ export function safeLocalStorageGet(key: string): string | null {
  * }
  * ```
  */
-export function safeLocalStorageSet(key: string, value: string): boolean {
-  if (!hasLocalStorage()) {
+export function safeLocalStorageSet(
+  key: string,
+  value: string | undefined,
+): boolean {
+  if (value === undefined) {
+    return safeLocalStorageRemove(key);
+  }
+
+  if (!isBrowser()) {
     return false;
   }
 
@@ -196,7 +203,7 @@ export function safeLocalStorageSet(key: string, value: string): boolean {
  * ```
  */
 export function safeLocalStorageRemove(key: string): boolean {
-  if (!hasLocalStorage()) {
+  if (!isBrowser()) {
     return false;
   }
 

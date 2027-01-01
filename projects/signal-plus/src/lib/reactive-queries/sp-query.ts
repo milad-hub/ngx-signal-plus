@@ -9,9 +9,10 @@ import {
   untracked,
 } from '@angular/core';
 import { QueryResult } from './interfaces';
-import { Query } from './query-cache';
+import { createInitialState, Query, SyncedObserver } from './query-cache';
 import { getGlobalQueryClient } from './global-query-client';
-import { QueryObserver, QueryOptions, QueryState } from './query-types';
+import { hashQueryKey, hasSignalInKey, isSameValue } from './query-key';
+import { QueryOptions, QueryState } from './query-types';
 
 /**
  * Creates a query with automatic caching, refetching, and retry logic.
@@ -34,6 +35,13 @@ import { QueryObserver, QueryOptions, QueryState } from './query-types';
  * ```
  */
 export function spQuery<T>(options: QueryOptions<T>): QueryResult<T> {
+  return observeQuery(options).result;
+}
+
+export function observeQuery<T>(
+  options: QueryOptions<T>,
+  dependencies?: Signal<unknown>[],
+): { result: QueryResult<T>; query: Signal<Query<T>> } {
   const queryClient = getGlobalQueryClient();
 
   let destroyRef: DestroyRef | null = null;
@@ -46,10 +54,47 @@ export function spQuery<T>(options: QueryOptions<T>): QueryResult<T> {
   const queryKey = Array.isArray(options.queryKey)
     ? options.queryKey
     : options.queryKey.key;
-  const observerOptions: QueryOptions<T> = {
+  const hasInputs = dependencies !== undefined || hasSignalInKey(queryKey);
+  const readDependencies = (): unknown[] =>
+    (dependencies ?? []).map((dependency) => dependency());
+  const observerOptions: SyncedObserver<T>['options'] = {
     ...(queryClient.getDefaultOptions() as Partial<QueryOptions<T>>),
     ...options,
   };
+  const {
+    enabled: enabledOption,
+    initialData,
+    placeholderData,
+  } = observerOptions;
+  const getPlaceholder = (): T | undefined =>
+    typeof placeholderData === 'function'
+      ? (placeholderData as () => T)()
+      : placeholderData;
+  const isEnabled = (): boolean =>
+    typeof enabledOption === 'function'
+      ? enabledOption()
+      : enabledOption !== false;
+  observerOptions.enabled = false;
+  const isWaiting = (): boolean =>
+    dependencies !== undefined && !observerOptions.enabled;
+  const getInputs = (): unknown[] => [
+    hashQueryKey(queryKey),
+    readDependencies(),
+  ];
+  let seededInputs: unknown[] | undefined;
+  const limitInitialData = (): void => {
+    const inputs = getInputs();
+    if (!isWaiting()) {
+      seededInputs ??= inputs;
+    }
+    observerOptions.initialData =
+      !isWaiting() && isSameValue(seededInputs, inputs)
+        ? initialData
+        : undefined;
+  };
+  if (hasInputs) {
+    observerOptions._getInputs = getInputs;
+  }
 
   const dataSignal = signal<T | undefined>(observerOptions.initialData);
   const errorSignal = signal<Error | null>(null);
@@ -60,69 +105,101 @@ export function spQuery<T>(options: QueryOptions<T>): QueryResult<T> {
   const isErrorSignal = signal(false);
   const isIdleSignal = signal(true);
 
-  const observer: QueryObserver<T> = {
+  let latestState = createInitialState(observerOptions);
+  const publish = (): void => {
+    const state = isWaiting() ? createInitialState<T>({}) : latestState;
+    untracked(() => {
+      dataSignal.set(
+        state.data === undefined && state.isLoading
+          ? getPlaceholder()
+          : state.data,
+      );
+      errorSignal.set(state.error);
+      isLoadingSignal.set(state.isLoading);
+      isFetchingSignal.set(state.isFetching);
+      isStaleSignal.set(state.isStale || observerOptions.staleTime === 0);
+      isSuccessSignal.set(state.isSuccess);
+      isErrorSignal.set(state.isError);
+      isIdleSignal.set(state.isIdle);
+    });
+  };
+
+  let destroyed = false;
+  const observer: SyncedObserver<T> = {
     options: observerOptions,
     onStateUpdate: (state: QueryState<T>) => {
-      untracked(() => {
-        dataSignal.set(state.data);
-        errorSignal.set(state.error);
-        isLoadingSignal.set(state.isLoading);
-        isFetchingSignal.set(state.isFetching);
-        isStaleSignal.set(state.isStale);
-        isSuccessSignal.set(state.isSuccess);
-        isErrorSignal.set(state.isError);
-        isIdleSignal.set(state.isIdle);
-      });
+      latestState = state;
+      publish();
+    },
+    sync: () => {
+      if (hasInputs && !destroyed) {
+        untracked(sync);
+      }
     },
   };
 
-  let query = queryClient.getQueryCache().get<T>(queryKey);
-
-  if (!query) {
-    query = new Query<T>(queryKey, observerOptions);
-    queryClient.getQueryCache().set(queryKey, query);
-  }
-
+  const querySignal = signal<Query<T> | undefined>(undefined);
   let unsubscribe: (() => void) | undefined;
 
-  const shouldSubscribeInitially =
-    typeof observerOptions.enabled === 'function'
-      ? observerOptions.enabled()
-      : true;
-
-  if (shouldSubscribeInitially) {
-    unsubscribe = query.subscribe(observer);
-  }
-
-  let enabledEffect: EffectRef | null = null;
-
-  if (
-    typeof observerOptions.enabled !== 'boolean' &&
-    observerOptions.enabled !== undefined
-  ) {
-    let isCurrentlySubscribed = shouldSubscribeInitially;
-
-    if (destroyRef) {
-      enabledEffect = effect(() => {
-        const enabled = (observerOptions.enabled as Signal<boolean>)();
-        if (!enabled && isCurrentlySubscribed) {
-          unsubscribe?.();
-          unsubscribe = undefined;
-          isCurrentlySubscribed = false;
-        } else if (enabled && !isCurrentlySubscribed) {
-          unsubscribe = query.subscribe(observer);
-          isCurrentlySubscribed = true;
-        }
-      });
+  const findOrCreateQuery = (): Query<T> => {
+    const cache = queryClient.getQueryCache();
+    const cached = cache.get<T>(queryKey);
+    if (cached) {
+      cached._adoptOptions(observerOptions);
+      return cached;
     }
+    const created = new Query<T>(queryKey, observerOptions);
+    cache.set(queryKey, created);
+    return created;
+  };
+
+  const sync = (): void => {
+    const wasEnabled = observerOptions.enabled;
+    const enabled = isEnabled();
+    observerOptions.enabled = enabled;
+    if (hasInputs) {
+      limitInitialData();
+    }
+
+    const next = findOrCreateQuery();
+    const isDataDiscarded =
+      enabled &&
+      dependencies !== undefined &&
+      next._matchDependencies(readDependencies(), observerOptions);
+
+    if (next !== querySignal()) {
+      const unsubscribePrevious = unsubscribe;
+      querySignal.set(next);
+      unsubscribe = next.subscribe(observer);
+      unsubscribePrevious?.();
+      return;
+    }
+    if (enabled !== wasEnabled) {
+      publish();
+    }
+    if (enabled && (!wasEnabled || isDataDiscarded)) {
+      next._refreshFor(observer);
+    }
+  };
+
+  untracked(sync);
+
+  let syncEffect: EffectRef | null = null;
+
+  if (destroyRef && (typeof enabledOption === 'function' || hasInputs)) {
+    syncEffect = effect(() => {
+      isEnabled();
+      hashQueryKey(queryKey);
+      readDependencies();
+      untracked(sync);
+    });
   }
 
-  let destroyed = false;
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
-    enabledEffect?.destroy();
-    enabledEffect = null;
+    syncEffect?.destroy();
+    syncEffect = null;
     unsubscribe?.();
     unsubscribe = undefined;
   };
@@ -131,7 +208,7 @@ export function spQuery<T>(options: QueryOptions<T>): QueryResult<T> {
     destroyRef.onDestroy(destroy);
   }
 
-  return {
+  const result: QueryResult<T> = {
     data: computed(() => dataSignal()),
     error: computed(() => errorSignal()),
     isLoading: computed(() => isLoadingSignal()),
@@ -140,7 +217,12 @@ export function spQuery<T>(options: QueryOptions<T>): QueryResult<T> {
     isSuccess: computed(() => isSuccessSignal()),
     isError: computed(() => isErrorSignal()),
     isIdle: computed(() => isIdleSignal()),
-    refetch: () => query!.refetch(),
+    refetch: () => {
+      if (!destroyed) {
+        untracked(sync);
+      }
+      return untracked(querySignal)!.refetch();
+    },
     invalidate: () => {
       untracked(() => {
         isStaleSignal.set(true);
@@ -148,6 +230,8 @@ export function spQuery<T>(options: QueryOptions<T>): QueryResult<T> {
     },
     destroy,
   };
+
+  return { result, query: querySignal as Signal<Query<T>> };
 }
 
 /**
@@ -181,7 +265,7 @@ export function createQuery<T>(
 }
 
 export function createDependentQuery<T>(
-  queryKey: string[],
+  queryKey: QueryOptions<T>['queryKey'],
   queryFn: () => Promise<T>,
   dependencies: Signal<unknown>[],
   options?: Omit<QueryOptions<T>, 'queryKey' | 'queryFn' | 'enabled'>,
@@ -193,10 +277,13 @@ export function createDependentQuery<T>(
     }),
   );
 
-  return spQuery({
-    queryKey,
-    queryFn,
-    ...options,
-    enabled,
-  });
+  return observeQuery(
+    {
+      queryKey,
+      queryFn,
+      ...options,
+      enabled,
+    },
+    dependencies,
+  ).result;
 }

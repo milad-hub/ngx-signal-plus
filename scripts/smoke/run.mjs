@@ -27,9 +27,7 @@ const only = option("only", "")
   .split(",")
   .map((entry) => entry.trim())
   .filter(Boolean);
-const workspace = resolve(
-  option("dir", join(tmpdir(), "ngx-signal-plus-smoke")),
-);
+const workspace = resolve(option("dir", tmpdir()), "ngx-signal-plus-smoke");
 const keep = flag("keep");
 const skipPack = flag("skip-pack");
 const forceLegacyPeerDeps = flag("legacy-peer-deps");

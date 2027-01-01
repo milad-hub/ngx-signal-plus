@@ -12,12 +12,15 @@ describe('spComputed gap behavior', () => {
     localStorage.clear();
   });
 
-  it('should restore a persisted value', () => {
+  it('should show the live value instead of an outdated persisted one', () => {
     localStorage.setItem('sc-key', JSON.stringify(5));
     TestBed.runInInjectionContext(() => {
       const source = signal(1);
       const derived = spComputed(() => source(), { persist: 'sc-key' });
-      expect(derived.value).toBe(5);
+      expect(derived.value).toBe(1);
+      TestBed.flushEffects();
+      expect(derived.history()).toEqual([1]);
+      expect(localStorage.getItem('sc-key')).toBe('1');
     });
   });
 

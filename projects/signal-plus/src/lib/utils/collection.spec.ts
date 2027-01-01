@@ -541,4 +541,17 @@ describe('spCollection', () => {
       expect(newValue[0].id).toBe('1');
     });
   });
+
+  it('should accept item types with optional fields', () => {
+    interface Contact {
+      id: number;
+      email?: string;
+    }
+    const contacts = spCollection<Contact>({
+      idField: 'id',
+      initialValue: [{ id: 1 }],
+    });
+    contacts.update(1, { email: 'a@example.com' });
+    expect(contacts.findById(1)).toEqual({ id: 1, email: 'a@example.com' });
+  });
 });

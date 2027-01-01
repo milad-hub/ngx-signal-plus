@@ -18,16 +18,24 @@
  *
  * // Simple batching without rollback
  * spBatch(() => {
- *   counter1.setValue(counter1.value() + 1);
- *   counter2.setValue(counter2.value() + 1);
+ *   counter1.setValue(counter1.value + 1);
+ *   counter2.setValue(counter2.value + 1);
  * });
  * ```
  */
 
-import { SignalPlus } from '../models/signal-plus.model';
+import { PendingInput, SignalPlus } from '../models/signal-plus.model';
 import { SpErrorCode } from '../models/errors.model';
 import { spCreateError } from './errors';
-import { SignalPlusScope, _resolveScope, _scopeForSignal } from '../core/scope';
+import {
+  SignalPlusScope,
+  _getModuleScope,
+  _resolveScope,
+  _scopeForSignal,
+} from '../core/scope';
+import { BatchContext } from '../models/transactions.models';
+
+const MAX_FLUSHES_PER_SIGNAL = 10_000;
 
 const transactionIsActive = (scope: SignalPlusScope): boolean =>
   scope.transaction.active;
@@ -153,6 +161,31 @@ export function _trackTransactionWrite<T>(
   txState.attemptedValues.set(signal, value);
 }
 
+export function _deferTransactionPersistence<T>(
+  signal: SignalPlus<T>,
+  persist: () => void,
+): boolean {
+  const txState = _scopeForSignal(
+    signal,
+    (scope) => scope.transaction.deferringPersistence,
+  ).transaction;
+
+  if (!txState.deferringPersistence) {
+    return false;
+  }
+
+  txState.pendingPersistence.set(signal, persist);
+  return true;
+}
+
+function flushPersistence(scope: SignalPlusScope): void {
+  const txState = scope.transaction;
+  const pending = [...txState.pendingPersistence.values()];
+  txState.deferringPersistence = false;
+  txState.pendingPersistence.clear();
+  pending.forEach((persist) => persist());
+}
+
 /**
  * Holds a signal's notification until the batch exits, keeping only the latest value
  * @param signal The signal being notified
@@ -168,10 +201,16 @@ export function _deferBatchNotification<T>(
 ): boolean {
   const batchState = _scopeForSignal(signal, batchIsActive).batch;
 
+  for (const { batch } of [
+    signal._scope ?? _getModuleScope(),
+    _getModuleScope(),
+  ]) {
+    if (batch !== batchState || !batchState.active) {
+      batch.pending.delete(signal);
+    }
+  }
+
   if (!batchState.active) {
-    // A write delivered outside the batch supersedes anything still queued for
-    // this signal, so the flush cannot follow it with an older value
-    batchState.pending.delete(signal);
     return false;
   }
 
@@ -219,6 +258,32 @@ function restoreOriginalMethods(scope: SignalPlusScope): void {
   txState.patchedSignals.clear();
 }
 
+const ASYNC_CALLBACK_MESSAGE =
+  'spTransaction does not support async callbacks. Await the async work first, then write the signals inside spTransaction.';
+
+function isNativeAsyncFunction(fn: () => unknown): boolean {
+  return Object.prototype.toString.call(fn) === '[object AsyncFunction]';
+}
+
+function createAsyncCallbackFailure(startTime: Date): TransactionError {
+  return new TransactionError(
+    `Transaction failed: ${ASYNC_CALLBACK_MESSAGE}`,
+    new Error(ASYNC_CALLBACK_MESSAGE),
+    [],
+    new Map(),
+    new Map(),
+    startTime,
+    true,
+  );
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    typeof (value as PromiseLike<unknown> | null | undefined)?.then ===
+    'function'
+  );
+}
+
 /**
  * Rolls back all changes made during a transaction
  * @returns true if rollback was successful, false if errors occurred
@@ -226,8 +291,6 @@ function restoreOriginalMethods(scope: SignalPlusScope): void {
 function rollbackChanges(scope: SignalPlusScope): boolean {
   const txState = scope.transaction;
 
-  // To avoid capturing rollback operations, temporarily disable transaction mode
-  const wasActive = txState.active;
   txState.active = false;
 
   let rollbackSuccessful = true;
@@ -268,8 +331,6 @@ function rollbackChanges(scope: SignalPlusScope): boolean {
       }
     }
   } finally {
-    // Restore transaction mode
-    txState.active = wasActive;
     // Clear captured original values and histories
     txState.originalValues.clear();
     txState.snapshots.clear();
@@ -277,6 +338,38 @@ function rollbackChanges(scope: SignalPlusScope): boolean {
   }
 
   return rollbackSuccessful;
+}
+
+export function _pendingInDueOrder<T>(
+  signals: SignalPlus<T>[],
+): { control: SignalPlus<T>; input: PendingInput<T> }[] {
+  return signals
+    .flatMap((control) => {
+      const input = control._getPendingInput?.();
+      return input ? [{ control, input }] : [];
+    })
+    .sort(
+      (a, b) => a.input.dueAt - b.input.dueAt || a.input.order - b.input.order,
+    );
+}
+
+function flushDebouncedWrites(modifiedSignals: SignalPlus<unknown>[]): void {
+  const flushCounts = new Map<SignalPlus<unknown>, number>();
+
+  for (
+    let pending = _pendingInDueOrder(modifiedSignals);
+    pending.length > 0;
+    pending = _pendingInDueOrder(modifiedSignals)
+  ) {
+    for (const { control } of pending) {
+      const count = (flushCounts.get(control) ?? 0) + 1;
+      if (count > MAX_FLUSHES_PER_SIGNAL) {
+        throw new Error('Debounced writes in this transaction never settle');
+      }
+      flushCounts.set(control, count);
+      control._flushPendingOperations?.();
+    }
+  }
 }
 
 /**
@@ -302,9 +395,14 @@ export function spTransaction<T>(fn: () => T): T {
     throw spCreateError(SpErrorCode.TRX_001);
   }
 
+  if (isNativeAsyncFunction(fn)) {
+    throw createAsyncCallbackFailure(new Date());
+  }
+
   // Initialize transaction state
   const transactionStartTime = new Date();
   txState.active = true;
+  txState.deferringPersistence = true;
   txState.startTime = transactionStartTime;
   txState.originalValues.clear();
   txState.snapshots.clear();
@@ -315,6 +413,13 @@ export function spTransaction<T>(fn: () => T): T {
   try {
     // Execute the transaction
     const result = fn();
+
+    if (isPromiseLike(result)) {
+      result.then(undefined, () => undefined);
+      throw new Error(ASYNC_CALLBACK_MESSAGE);
+    }
+
+    flushDebouncedWrites(txState.modifiedSignals);
 
     // Transaction completed successfully
     txState.active = false;
@@ -330,8 +435,14 @@ export function spTransaction<T>(fn: () => T): T {
     const originalValues = new Map(txState.originalValues);
     const attemptedValues = new Map(txState.attemptedValues);
 
+    modifiedSignals.forEach((signal) =>
+      txState.pendingPersistence.delete(signal),
+    );
+
     // Perform rollback (this clears the maps)
-    const rollbackSuccessful = rollbackChanges(scope);
+    const rollbackSuccessful = runBatch(scope.batch, () =>
+      rollbackChanges(scope),
+    );
     txState.active = false;
     txState.startTime = null;
 
@@ -356,6 +467,7 @@ export function spTransaction<T>(fn: () => T): T {
     txState.modifiedSignals = [];
     txState.modifiedSet.clear();
     txState.startTime = null;
+    flushPersistence(scope);
   }
 }
 
@@ -373,8 +485,10 @@ export function spTransaction<T>(fn: () => T): T {
  * ```
  */
 export function spBatch<T>(fn: () => T): T {
-  const batchState = _resolveScope().batch;
+  return runBatch(_resolveScope().batch, fn);
+}
 
+function runBatch<T>(batchState: BatchContext, fn: () => T): T {
   // A nested batch joins the outermost one, which owns the flush. A batch
   // opened by a subscriber during a flush joins that flush the same way.
   const isOutermost = !batchState.active;
@@ -482,6 +596,8 @@ export function _resetTransactionState(scope?: SignalPlusScope): void {
 
   // Reset transaction state
   txState.active = false;
+  txState.deferringPersistence = false;
+  txState.pendingPersistence.clear();
   txState.startTime = null;
   txState.originalValues.clear();
   txState.snapshots.clear();

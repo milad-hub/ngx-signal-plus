@@ -96,7 +96,7 @@ Use the repository's local Angular CLI through npm scripts; no global Angular CL
 ### Unit Tests
 
 - Write tests for new features and bug fixes
-- Maintain test coverage above 80%
+- Keep the coverage thresholds in `karma.conf.js` passing: 90% of branches, 95% of statements, functions and lines
 - Follow the AAA pattern (Arrange, Act, Assert)
 - Use Angular's TestBed for component/service testing
 - Use Jasmine for test assertions
@@ -172,7 +172,8 @@ workspace's own `>=20.19.0`.
 
 The generated applications live outside the repository, under
 `%TEMP%/ngx-signal-plus-smoke` or `$TMPDIR/ngx-signal-plus-smoke`, so nothing
-resolves through the workspace's `node_modules`. A failed lane is left on disk
+resolves through the workspace's `node_modules`. `--dir=<path>` uses
+`<path>/ngx-signal-plus-smoke` instead. A failed lane is left on disk
 so its output can be inspected.
 
 A lane carrying an `expectedFailure` note is red because of a defect that is
@@ -230,7 +231,7 @@ were run for you rather than trusted.
 
 | Job        | Node    | What it runs                                               |
 | ---------- | ------- | ---------------------------------------------------------- |
-| `library`  | 20.19.0 | `build:lib`, `check:lib`, `test:lib`, `test:lib:coverage`  |
+| `library`  | 20.19.0 | `build:lib`, `check:lib`, `test:lib:coverage`              |
 | `examples` | 20.19.0 | `build:examples`, `test:examples`, `check:examples`        |
 | `smoke`    | 24.15.0 | `smoke:lib` once per Angular lane, one lane per matrix job |
 

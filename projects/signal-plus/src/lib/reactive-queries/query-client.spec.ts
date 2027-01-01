@@ -120,6 +120,7 @@ describe('QueryClient', () => {
     await queryClient.fetchQuery(key, {
       queryKey: key,
       queryFn: async () => ({ value: 0 }),
+      staleTime: 60000,
     });
     queryClient.setQueryData(
       key,

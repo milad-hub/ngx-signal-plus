@@ -3,6 +3,8 @@ import { SignalPerformanceState } from '../models/developer-experience.model';
 type InternalPerformanceState = SignalPerformanceState;
 
 const metrics = new Map<string, InternalPerformanceState>();
+const owners = new Map<string, number>();
+const slowThresholds = new Map<string, number>();
 let globalEnabled = true;
 
 const ensureMetric = (name: string): InternalPerformanceState => {
@@ -24,6 +26,30 @@ const ensureMetric = (name: string): InternalPerformanceState => {
   metrics.set(name, created);
   return created;
 };
+
+export function _trackMonitoredSignal(
+  name: string,
+  slowThresholdMs?: number,
+): void {
+  ensureMetric(name);
+  owners.set(name, (owners.get(name) ?? 0) + 1);
+  if (slowThresholdMs !== undefined) {
+    slowThresholds.set(name, slowThresholdMs);
+  }
+}
+
+export function _releaseMonitoredSignal(name: string): void {
+  const remaining = (owners.get(name) ?? 0) - 1;
+  if (remaining > 0) {
+    owners.set(name, remaining);
+    return;
+  }
+  owners.delete(name);
+  slowThresholds.delete(name);
+  if (metrics.get(name)?.enabled) {
+    metrics.delete(name);
+  }
+}
 
 export const spMonitor = {
   trackSignal(name: string): void {
@@ -69,10 +95,13 @@ export const spMonitor = {
       .map((metric) => ({ ...metric }));
   },
 
-  getSlowSignals(thresholdMs = 16): SignalPerformanceState[] {
+  getSlowSignals(thresholdMs?: number): SignalPerformanceState[] {
     return Array.from(metrics.values())
       .filter(
-        (metric) => metric.enabled && metric.averageDurationMs >= thresholdMs,
+        (metric) =>
+          metric.enabled &&
+          metric.averageDurationMs >=
+            (thresholdMs ?? slowThresholds.get(metric.name) ?? 16),
       )
       .sort((a, b) => b.averageDurationMs - a.averageDurationMs)
       .map((metric) => ({ ...metric }));
@@ -89,6 +118,8 @@ export const spMonitor = {
 
   clear(): void {
     metrics.clear();
+    owners.clear();
+    slowThresholds.clear();
     globalEnabled = true;
   },
 };

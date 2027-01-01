@@ -163,7 +163,7 @@ describe('SignalBuilder', () => {
       expect(signal.value).toEqual(1);
       signal.setValue(1);
       expect(signal.value).toEqual(1);
-      expect(signal.hasChanged()).toBe(false);
+      expect(signal.hasChanged()).toBe(true);
     });
   });
 
@@ -345,7 +345,7 @@ describe('SignalBuilder', () => {
       unsubscribe();
       tick(100);
       expect(subscriber).not.toHaveBeenCalled();
-      expect(signal.value).toBe(0);
+      expect(signal.value).toBe(1);
     }));
 
     it('should cleanup history resources on reset', () => {
@@ -2777,7 +2777,7 @@ describe('SignalBuilder', () => {
         expect(removeEventListenerSpy).toHaveBeenCalled();
       });
 
-      it('should prevent debounced updates when all subscribers unsubscribe', fakeAsync(() => {
+      it('should apply a debounced write without notifying when all subscribers unsubscribe', fakeAsync(() => {
         const signal: SignalPlus<number> = TestBed.runInInjectionContext(() =>
           new SignalBuilder(0).debounce(100).build(),
         );
@@ -2787,7 +2787,7 @@ describe('SignalBuilder', () => {
         signal.setValue(5);
         unsubscribe();
         tick(100);
-        expect(signal.value).toBe(0);
+        expect(signal.value).toBe(5);
         expect(subscriber).not.toHaveBeenCalled();
       }));
 
@@ -2848,7 +2848,7 @@ describe('SignalBuilder', () => {
         expect(addEventListenerSpy).not.toHaveBeenCalled();
       });
 
-      it('should re-add storage listener after destroy and new subscription', () => {
+      it('should re-add storage listener after the last unsubscribe and a new subscription', () => {
         const signal: SignalPlus<number> = TestBed.runInInjectionContext(() =>
           new SignalBuilder(0).persist('test-key').build(),
         );
@@ -2859,7 +2859,7 @@ describe('SignalBuilder', () => {
         expect(removeEventListenerSpy).toHaveBeenCalledTimes(1);
         // eslint-disable-next-line @typescript-eslint/no-empty-function
         const unsubscribe2 = signal.subscribe(() => {});
-        expect(addEventListenerSpy).toHaveBeenCalledTimes(1);
+        expect(addEventListenerSpy).toHaveBeenCalledTimes(2);
         unsubscribe2();
       });
     });
@@ -2913,7 +2913,7 @@ describe('SignalBuilder', () => {
     });
 
     describe('complex scenarios', () => {
-      it('should prevent updates after unsubscribe with complex features', fakeAsync(() => {
+      it('should store a debounced write after the last unsubscribe', fakeAsync(() => {
         const signal: SignalPlus<number> = TestBed.runInInjectionContext(() =>
           new SignalBuilder(0)
             .persist('test-key')
@@ -2929,9 +2929,11 @@ describe('SignalBuilder', () => {
         signal.setValue(2);
         signal.setValue(3);
         unsubscribe();
-        expect(removeEventListenerSpy).toHaveBeenCalled();
         tick(100);
-        expect(signal.value).toBe(0);
+        expect(removeEventListenerSpy).toHaveBeenCalled();
+        expect(signal.value).toBe(3);
+        expect(signal.history()).toEqual([0, 3]);
+        expect(localStorage.getItem('test-key')).toBe('3');
         expect(subscriber).not.toHaveBeenCalled();
       }));
 
@@ -2977,7 +2979,7 @@ describe('SignalBuilder', () => {
         expect(signal.value).toBe(5);
       });
 
-      it('should allow reset() to work after destroy', fakeAsync(() => {
+      it('should ignore reset() after destroy', fakeAsync(() => {
         const signal: SignalPlus<number> = TestBed.runInInjectionContext(() =>
           new SignalBuilder(10).persist('test-key').build(),
         );
@@ -2988,7 +2990,8 @@ describe('SignalBuilder', () => {
         tick(10);
         signal.destroy();
         signal.reset();
-        expect(signal.value).toBe(10);
+        expect(signal.value).toBe(20);
+        expect(localStorage.getItem('test-key')).toBe('20');
       }));
 
       it('should handle undo/redo after destroy', () => {
@@ -3753,7 +3756,7 @@ describe('SignalBuilder', () => {
       expect(values).toEqual([0, 1, 2]);
     }));
 
-    it('should clear pending debounced value on automatic cleanup', fakeAsync(() => {
+    it('should keep a pending debounced value after the last unsubscribe', fakeAsync(() => {
       const signal: SignalPlus<number> = TestBed.runInInjectionContext(() =>
         new SignalBuilder(0).debounce(100).build(),
       );
@@ -3771,11 +3774,11 @@ describe('SignalBuilder', () => {
 
       const values2: number[] = [];
       signal.subscribe((v) => values2.push(v));
-      expect(values2).toEqual([0]);
+      expect(values2).toEqual([99]);
 
       signal.setValue(10);
       tick(100);
-      expect(values2).toEqual([0, 10]);
+      expect(values2).toEqual([99, 10]);
     }));
   });
 

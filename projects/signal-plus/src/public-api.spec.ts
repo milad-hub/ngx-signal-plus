@@ -11,6 +11,7 @@ describe('public API', () => {
         'SP_ERRORS',
         'SignalPlusScope',
         'SpError',
+        'SpErrorCode',
         'createDependentQuery',
         'createInfiniteQuery',
         'createMutation',

@@ -1,11 +1,17 @@
-import { computed, signal } from '@angular/core';
+import { computed, signal, untracked, WritableSignal } from '@angular/core';
 import {
   FormGroupConfig,
   FormGroupOptions,
   SignalFormGroup,
 } from '../models/form-group.model';
 import { SignalPlus } from '../models/signal-plus.model';
-import { safeLocalStorageGet, safeLocalStorageSet } from './platform';
+import {
+  isBrowser,
+  safeLocalStorageGet,
+  safeLocalStorageSet,
+} from './platform';
+import { _pendingInDueOrder } from './transactions';
+import { isEqual } from './values';
 
 function isFormGroup(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,7 +57,11 @@ function getControlErrors(
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const signalControl = control as SignalPlus<any>;
-  return signalControl.isValid && !signalControl.isValid() ? ['Invalid'] : [];
+  if (!signalControl.isValid || signalControl.isValid()) {
+    return [];
+  }
+  const messages = signalControl.errors?.() ?? [];
+  return messages.length > 0 ? [...messages] : ['Invalid'];
 }
 
 function isControlValid(
@@ -65,32 +75,38 @@ function isControlValid(
   return (control as SignalPlus<any>).isValid();
 }
 
-const dirtyState = new WeakMap<
+const valueAppliers = new WeakMap<object, (value: unknown) => void>();
+
+type ControlFlags = WeakMap<
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   SignalPlus<any> | SignalFormGroup<any>,
-  boolean
->();
-const touchedState = new WeakMap<
+  WritableSignal<boolean>
+>;
+
+const dirtyState: ControlFlags = new WeakMap();
+const touchedState: ControlFlags = new WeakMap();
+
+function flagOf(
+  flags: ControlFlags,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  SignalPlus<any> | SignalFormGroup<any>,
-  boolean
->();
+  control: SignalPlus<any> | SignalFormGroup<any>,
+): WritableSignal<boolean> {
+  const flag = flags.get(control) ?? signal(false);
+  flags.set(control, flag);
+  return flag;
+}
 
 function markControlTouched(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   control: SignalPlus<any> | SignalFormGroup<any>,
   touched: boolean,
-  trigger?: ReturnType<typeof signal<number>>,
 ): void {
-  if (isFormGroup(control)) {
-    if (touched) {
-      control.markAsTouched();
-    } else {
-      control.markAsUntouched();
-    }
+  if (!isFormGroup(control)) {
+    flagOf(touchedState, control).set(touched);
+  } else if (touched) {
+    control.markAsTouched();
   } else {
-    touchedState.set(control, touched);
-    trigger?.update((v) => v + 1);
+    control.markAsUntouched();
   }
 }
 
@@ -98,28 +114,13 @@ function markControlDirty(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   control: SignalPlus<any> | SignalFormGroup<any>,
   dirty: boolean,
-  trigger?: ReturnType<typeof signal<number>>,
 ): void {
-  if (isFormGroup(control)) {
-    if (dirty) {
-      control.markAsDirty();
-    } else {
-      control.markAsPristine();
-    }
+  if (!isFormGroup(control)) {
+    flagOf(dirtyState, control).set(dirty);
+  } else if (dirty) {
+    control.markAsDirty();
   } else {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const signalControl = control as SignalPlus<any>;
-    if (!dirty) {
-      if (signalControl.reset) {
-        signalControl.reset();
-      } else if (signalControl.initialValue !== undefined) {
-        signalControl.setValue(signalControl.initialValue);
-      }
-      dirtyState.delete(control);
-    } else {
-      dirtyState.set(control, true);
-    }
-    trigger?.update((v) => v + 1);
+    control.markAsPristine();
   }
 }
 
@@ -129,17 +130,109 @@ function setControlValue<T extends Record<string, any>>(
   value: T | Partial<T>,
 ): void {
   if (isFormGroup(control)) {
-    control.patchValue(value as Partial<T>);
+    const applyValues = valueAppliers.get(control);
+    if (applyValues) {
+      applyValues(value);
+    } else {
+      control.patchValue(value as Partial<T>);
+    }
   } else {
     (control as SignalPlus<T>).setValue(value as T);
+  }
+}
+
+function getLeafControls(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  control: SignalPlus<any> | SignalFormGroup<any>,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): SignalPlus<any>[] {
+  if (!isFormGroup(control)) {
+    return [control];
+  }
+  return Object.keys(control.value()).flatMap((key) =>
+    getLeafControls(control.getControl(key)),
+  );
+}
+
+function assertPendingInput(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  controls: SignalPlus<any>[],
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  changed: SignalPlus<any>[],
+): void {
+  const staged: (() => void)[] = [];
+  let rejection: (() => never) | undefined;
+
+  for (const { control, input } of _pendingInDueOrder(controls)) {
+    try {
+      staged.push(input.stage());
+    } catch (error) {
+      if (changed.includes(control)) {
+        rejection = () => {
+          input.reportRejection(error as Error);
+          throw error;
+        };
+        break;
+      }
+    }
+  }
+  staged.reverse().forEach((unstage) => unstage());
+  rejection?.();
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function changeTogether(controls: SignalPlus<any>[], change: () => void): void {
+  const snapshots = controls.map((control) =>
+    control._getTransactionSnapshot?.(),
+  );
+  try {
+    change();
+  } catch (error) {
+    controls.forEach((control, index) => {
+      const before = snapshots[index];
+      const after = control._getTransactionSnapshot?.();
+      if (!before || !after) {
+        return;
+      }
+      const isChanged = !Object.is(before.value, after.value);
+      if (isChanged || !isEqual(before.pendingInput, after.pendingInput)) {
+        control._restoreTransactionSnapshot?.(before, isChanged);
+      }
+    });
+    throw error;
+  }
+}
+
+function restoreControl(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  control: SignalPlus<any> | SignalFormGroup<any>,
+  stored: unknown,
+): void {
+  if (isFormGroup(control)) {
+    if (stored !== null && typeof stored === 'object') {
+      const storedFields = stored as Record<string, unknown>;
+      Object.keys(control.value()).forEach((key) =>
+        restoreControl(control.getControl(key), storedFields[key]),
+      );
+    }
+    return;
+  }
+
+  if (stored === undefined) {
+    return;
+  }
+
+  try {
+    control.setValue(stored);
+    control._flushPendingOperations?.();
+  } catch {
+    control._clearPendingOperations?.();
   }
 }
 
 function resetControl(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   control: SignalPlus<any> | SignalFormGroup<any>,
-  touchedTrigger?: ReturnType<typeof signal<number>>,
-  dirtyTrigger?: ReturnType<typeof signal<number>>,
 ): void {
   if (isFormGroup(control)) {
     control.reset();
@@ -152,8 +245,8 @@ function resetControl(
       signalControl.setValue(signalControl.initialValue);
     }
   }
-  markControlTouched(control, false, touchedTrigger);
-  markControlDirty(control, false, dirtyTrigger);
+  markControlTouched(control, false);
+  markControlDirty(control, false);
 }
 
 /**
@@ -182,15 +275,14 @@ export function spFormGroup<T extends Record<string, any>>(
   const controls = config;
   const controlKeys = Object.keys(controls) as (keyof T)[];
 
-  const touchedTrigger = signal(0);
-  const dirtyTrigger = signal(0);
-
   const initialValues = {} as T;
   controlKeys.forEach((key) => {
     initialValues[key] = getControlValue(
       controls[key as keyof FormGroupConfig<T>],
     ) as T[keyof T];
   });
+
+  const pristineValues = signal<T>({ ...initialValues });
 
   const persistedData = options?.persistKey
     ? safeLocalStorageGet(options.persistKey)
@@ -199,12 +291,7 @@ export function spFormGroup<T extends Record<string, any>>(
     try {
       const parsed = JSON.parse(persistedData);
       controlKeys.forEach((key) => {
-        if (parsed[key] !== undefined) {
-          setControlValue(
-            controls[key as keyof FormGroupConfig<T>],
-            parsed[key],
-          );
-        }
+        restoreControl(controls[key as keyof FormGroupConfig<T>], parsed[key]);
       });
     } catch {
       // Ignore parsing errors for persisted data
@@ -243,8 +330,8 @@ export function spFormGroup<T extends Record<string, any>>(
   });
 
   const isDirty = computed(() => {
-    dirtyTrigger();
     const currentValue = value();
+    const pristine = pristineValues();
 
     return controlKeys.some((key) => {
       const control = controls[key as keyof FormGroupConfig<T>];
@@ -253,28 +340,20 @@ export function spFormGroup<T extends Record<string, any>>(
         return control.isDirty();
       }
 
-      if (dirtyState.has(control)) {
-        return true;
-      }
-
-      const currentVal = currentValue[key];
-      const initialVal = initialValues[key];
-      try {
-        return JSON.stringify(currentVal) !== JSON.stringify(initialVal);
-      } catch {
-        return currentVal !== initialVal;
-      }
+      return (
+        flagOf(dirtyState, control)() ||
+        !isEqual(currentValue[key], pristine[key])
+      );
     });
   });
 
   const isTouched = computed(() => {
-    touchedTrigger();
     return controlKeys.some((key) => {
       const control = controls[key as keyof FormGroupConfig<T>];
       if (isFormGroup(control)) {
         return control.isTouched();
       }
-      return touchedState.get(control) || false;
+      return flagOf(touchedState, control)();
     });
   });
 
@@ -310,18 +389,67 @@ export function spFormGroup<T extends Record<string, any>>(
     return result;
   });
 
-  function setValue(newValue: Partial<T>): void {
-    controlKeys.forEach((key) => {
-      if (newValue[key] !== undefined) {
-        setControlValue(
-          controls[key as keyof FormGroupConfig<T>],
-          newValue[key]!,
-        );
-      }
-    });
-    if (options?.persistKey) {
-      safeLocalStorageSet(options.persistKey, JSON.stringify(value()));
+  const persistKey = options?.persistKey;
+  let isPersistencePaused = false;
+
+  function persistValue(): void {
+    if (persistKey && isBrowser() && !isPersistencePaused) {
+      safeLocalStorageSet(persistKey, JSON.stringify(untracked(value)));
     }
+  }
+
+  function persistOnce(change: () => void): void {
+    isPersistencePaused = true;
+    try {
+      change();
+    } finally {
+      isPersistencePaused = false;
+      persistValue();
+    }
+  }
+
+  function trackPristineValues(): void {
+    pristineValues.set({ ...untracked(value) });
+  }
+
+  if (persistKey && isBrowser()) {
+    isPersistencePaused = true;
+    controlKeys
+      .flatMap((key) =>
+        getLeafControls(controls[key as keyof FormGroupConfig<T>]),
+      )
+      .forEach((control) => control.subscribe?.(persistValue));
+    isPersistencePaused = false;
+  }
+
+  function getLeaves(keys: (keyof T)[]): ReturnType<typeof getLeafControls> {
+    return keys.flatMap((key) =>
+      getLeafControls(controls[key as keyof FormGroupConfig<T>]),
+    );
+  }
+
+  function applyValues(newValue: Partial<T>, isOutermost: boolean): void {
+    const changedKeys = controlKeys.filter(
+      (key) => newValue[key] !== undefined,
+    );
+    const changed = getLeaves(changedKeys);
+    persistOnce(() =>
+      changeTogether(changed, () => {
+        changedKeys.forEach((key) =>
+          setControlValue(
+            controls[key as keyof FormGroupConfig<T>],
+            newValue[key]!,
+          ),
+        );
+        if (isOutermost) {
+          assertPendingInput(getLeaves(controlKeys), changed);
+        }
+      }),
+    );
+  }
+
+  function setValue(newValue: Partial<T>): void {
+    applyValues(newValue, true);
   }
 
   function patchValue(newValue: Partial<T>): void {
@@ -329,64 +457,57 @@ export function spFormGroup<T extends Record<string, any>>(
   }
 
   function reset(): void {
-    controlKeys.forEach((key) => {
-      resetControl(
-        controls[key as keyof FormGroupConfig<T>],
-        touchedTrigger,
-        dirtyTrigger,
-      );
-    });
-    if (options?.persistKey) {
-      safeLocalStorageSet(options.persistKey, JSON.stringify(initialValues));
-    }
+    persistOnce(() =>
+      controlKeys.forEach((key) => {
+        resetControl(controls[key as keyof FormGroupConfig<T>]);
+      }),
+    );
+    trackPristineValues();
   }
 
   function markAsTouched(): void {
     controlKeys.forEach((key) => {
-      markControlTouched(
-        controls[key as keyof FormGroupConfig<T>],
-        true,
-        touchedTrigger,
-      );
+      markControlTouched(controls[key as keyof FormGroupConfig<T>], true);
     });
   }
 
   function markAsUntouched(): void {
     controlKeys.forEach((key) => {
-      markControlTouched(
-        controls[key as keyof FormGroupConfig<T>],
-        false,
-        touchedTrigger,
-      );
+      markControlTouched(controls[key as keyof FormGroupConfig<T>], false);
     });
   }
 
   function markAsDirty(): void {
     controlKeys.forEach((key) => {
-      markControlDirty(
-        controls[key as keyof FormGroupConfig<T>],
-        true,
-        dirtyTrigger,
-      );
+      markControlDirty(controls[key as keyof FormGroupConfig<T>], true);
     });
   }
 
   function markAsPristine(): void {
     controlKeys.forEach((key) => {
-      markControlDirty(
-        controls[key as keyof FormGroupConfig<T>],
-        false,
-        dirtyTrigger,
-      );
+      markControlDirty(controls[key as keyof FormGroupConfig<T>], false);
+    });
+    trackPristineValues();
+  }
+
+  function commitPendingInput(): void {
+    _pendingInDueOrder(getLeaves(controlKeys)).forEach(({ control }) => {
+      try {
+        control._flushPendingOperations?.();
+      } catch {
+        return;
+      }
     });
   }
 
   function submit(): T | null {
+    commitPendingInput();
     markAsTouched();
     return isValid() ? value() : null;
   }
 
   function validate(): boolean {
+    commitPendingInput();
     markAsTouched();
     return isValid();
   }
@@ -402,7 +523,7 @@ export function spFormGroup<T extends Record<string, any>>(
     return controls[field as keyof FormGroupConfig<T>];
   }
 
-  return {
+  const group: SignalFormGroup<T> = {
     value,
     isValid,
     isDirty,
@@ -420,4 +541,8 @@ export function spFormGroup<T extends Record<string, any>>(
     get,
     getControl,
   };
+  valueAppliers.set(group, (newValue) =>
+    applyValues(newValue as Partial<T>, false),
+  );
+  return group;
 }

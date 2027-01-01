@@ -92,9 +92,9 @@ export class StorageManager {
    *
    * @param key - Storage key (will be prefixed automatically)
    * @param value - Value to store (will be JSON serialized)
-   * @throws {Error} If storage is not available
-   * @throws {Error} If serialization fails
    * @remarks
+   * - Logs to the console instead of throwing when the value cannot be stored
+   * - Removes the key when the value is undefined
    * - Automatically handles JSON serialization
    * - Validates key before storage
    * - Handles storage errors
@@ -131,9 +131,8 @@ export class StorageManager {
    *
    * @param key - Storage key (will be prefixed automatically)
    * @returns The stored value or undefined if not found
-   * @throws {Error} If storage is not available
-   * @throws {Error} If deserialization fails
    * @remarks
+   * - Logs to the console and returns undefined when the value cannot be read
    * - Automatically handles JSON deserialization
    * - Returns undefined for missing keys
    * - Type-safe return value
@@ -150,14 +149,11 @@ export class StorageManager {
    */
   static load<T>(key: string): T | undefined {
     if (!this.validateKey(key)) return undefined;
-    if (!hasLocalStorage()) {
-      return undefined;
-    }
 
     try {
       const storageKey: string = this.PREFIX + key;
       const item: string | null = safeLocalStorageGet(storageKey);
-      return item ? JSON.parse(item) : undefined;
+      return item && item !== 'undefined' ? JSON.parse(item) : undefined;
     } catch (error) {
       console.error(`Failed to load from localStorage: ${error}`);
       return undefined;
@@ -168,7 +164,6 @@ export class StorageManager {
    * Removes a value from localStorage
    *
    * @param key - Storage key to remove (will be prefixed automatically)
-   * @throws {Error} If storage is not available
    * @remarks
    * - Silently ignores non-existent keys
    * - Validates key before removal
@@ -182,9 +177,6 @@ export class StorageManager {
    */
   static remove(key: string): void {
     if (!this.validateKey(key)) return;
-    if (!hasLocalStorage()) {
-      return;
-    }
 
     safeLocalStorageRemove(this.PREFIX + key);
   }

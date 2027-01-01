@@ -1,6 +1,6 @@
 {
   "name": "ngx-signal-plus",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "scripts": {
     "build:lib": "ng build signal-plus --configuration production",
     "start:examples": "npm run build:lib && ng serve examples",
@@ -17,9 +17,9 @@
     "pack:lib": "cd dist/signal-plus && npm pack",
     "publish:lib": "cd dist/signal-plus && npm publish",
     "publish:lib:github": "node tmp/publish-github.js",
-    "publish:lib:dual": "npm run publish:lib && npm run publish:lib:github",
+    "publish:lib:dual": "node --check tmp/publish-github.js && npm run publish:lib && npm run publish:lib:github",
     "release:lib": "npm run build:lib && npm run test:lib && npm run publish:lib",
-    "release:lib:dual": "npm run build:lib && npm run test:lib && npm run publish:lib:dual"
+    "release:lib:dual": "node --check tmp/publish-github.js && npm run build:lib && npm run test:lib && npm run publish:lib:dual"
   },
   "private": true,
   "dependencies": {

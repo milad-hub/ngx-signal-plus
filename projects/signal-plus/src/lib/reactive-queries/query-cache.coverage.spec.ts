@@ -259,11 +259,13 @@ describe('Query gap behavior', () => {
           ? Promise.resolve(1)
           : Promise.reject(new Error('x'));
       },
+      staleTime: 0,
       refetchOnWindowFocus: true,
     });
 
     const unsubscribe = query.subscribe(makeObserver());
     flushMicrotasks();
+    tick(1);
     window.dispatchEvent(new Event('focus'));
     flushMicrotasks();
 
