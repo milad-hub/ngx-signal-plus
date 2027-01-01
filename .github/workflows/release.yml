@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -41,16 +41,16 @@ jobs:
             echo "::error::Tag $TAG points to a commit that is not on main."
             exit 1
           fi
-      - run: npm install --no-audit --no-fund
+      - run: npm install --ignore-scripts --no-audit --no-fund
       - run: npm run build:lib
-      - run: npm run check:lib
-      - run: npm run test:lib:coverage
       - run: npm run pack:lib
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
           path: dist/signal-plus/*.tgz
           if-no-files-found: error
+      - run: npm run check:lib
+      - run: npm run test:lib:coverage
 
   npm:
     name: Stage on npm
