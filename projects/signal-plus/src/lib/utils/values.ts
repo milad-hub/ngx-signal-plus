@@ -164,7 +164,9 @@ export function shareStructure<T>(previous: unknown, next: T): T {
     const keys = Object.keys(right);
     let isUnchanged =
       keys.length === Object.keys(left).length &&
-      Object.getOwnPropertySymbols(right).length === 0;
+      [left, right].every(
+        (part) => Object.getOwnPropertySymbols(part).length === 0,
+      );
 
     for (const key of keys) {
       const isKnown = Object.prototype.hasOwnProperty.call(left, key);

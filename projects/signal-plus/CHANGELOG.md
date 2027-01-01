@@ -10,6 +10,12 @@ A few versions were bumped in this repository and never published. Their changes
 
 Versions `1.0.0-beta.0` through `1.2.10` are tagged in git but have no GitHub release page. The entries below — including the combined `1.2.x` heading — are the record for that era; the tags remain for anyone who wants the exact tree.
 
+## [3.2.1]
+
+### Fixed
+
+- **A refetch removes properties with a symbol key.** With `structuralSharing`, when the new data lacked such a property and was otherwise equal, `data()` kept the earlier object, including that property. Data parsed from JSON has no symbol keys and was not affected.
+
 ## [3.2.0]
 
 ### Added
