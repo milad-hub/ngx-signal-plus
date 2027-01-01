@@ -26,6 +26,7 @@
  * ```
  */
 
+import { computed, signal } from '@angular/core';
 import { SignalBuilder } from '../core/signal-builder';
 import { FormNumberOptions, FormTextOptions } from '../models/form.model';
 import { AsyncValidator, SignalPlus } from '../models/signal-plus.model';
@@ -182,7 +183,8 @@ export const spCounter = (
  *
  * @example Number Input
  * ```typescript
- * const age = spForm.number(0, {
+ * const age = spForm.number({
+ *   initial: 0,
  *   min: 0,
  *   max: 150,
  *   debounce: 200
@@ -214,7 +216,8 @@ export const spForm = {
       signal.validate((v) => {
         if (options?.minLength && (v === '' || v.length < options.minLength))
           return false;
-        if (options?.maxLength && v.length > options.maxLength) return false;
+        if (options?.maxLength !== undefined && v.length > options.maxLength)
+          return false;
         return true;
       });
     }
@@ -243,48 +246,92 @@ export const spForm = {
     }
 
     const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    let lastValidValue = initial;
+    const isDebounced = Boolean(options?.debounce);
+    const isInputRejected = signal(false);
+    const getCommittedValue = (): string => control.value;
 
     // Create signal with error handling
-    const signal = sp(initial)
-      .transform((v) => {
-        if (v === undefined || v === null) return '';
-        const str = String(v);
+    const toText = (v: unknown): string =>
+      v === undefined || v === null ? '' : String(v);
+    const isAcceptableText = (str: string): boolean =>
+      str === '' || str === initial || emailRegex.test(str);
+    const builder = sp(initial).transform((v) => {
+      const str = toText(v);
+      const isAcceptable = isAcceptableText(str);
 
-        if (str === '') return str; // Always allow empty string for validation
-
-        // Validate email format
-        if (!emailRegex.test(str)) {
-          if (options?.debounce) {
-            return lastValidValue; // Silently revert to last valid value in debounced mode
-          }
-          throw new Error('Invalid email format'); // Throw in non-debounced mode
+      if (!isDebounced) {
+        if (!isAcceptable) {
+          throw new Error('Invalid email format');
         }
-
-        // Valid email - update lastValidValue and return
-        lastValidValue = str;
         return str;
-      })
-      .validate((v) => {
-        if (options?.debounce) {
-          return v === '' || emailRegex.test(v);
-        }
-        return v !== '';
-      });
+      }
+
+      isInputRejected.set(!isAcceptable);
+      return isAcceptable ? str : getCommittedValue();
+    });
+
+    if (!isDebounced) {
+      builder.validate((v) => emailRegex.test(v));
+    }
 
     // Add debounce if specified
     if (options?.debounce !== undefined) {
-      signal.debounce(options.debounce);
+      builder.debounce(options.debounce);
     }
 
     // Apply async validators
     if (options?.asyncValidators) {
       options.asyncValidators.forEach((validator) => {
-        signal.validateAsync(validator);
+        builder.validateAsync(validator);
       });
     }
 
-    return signal.build();
+    const control = builder.build();
+    if (isDebounced) {
+      const isInputSettled = control.isValid;
+      control.isValid = computed(
+        () =>
+          isInputSettled() &&
+          !isInputRejected() &&
+          emailRegex.test(control.value),
+      );
+      control.errors = computed(() =>
+        control.isValid() ? [] : ['Invalid email format'],
+      );
+      control.validate = () => control.isValid();
+      const getPendingInput = control._getPendingInput!;
+      control._getPendingInput = () => {
+        const input = getPendingInput();
+        return (
+          input && {
+            ...input,
+            stage: () => {
+              if (!isAcceptableText(toText(input.value))) {
+                throw new Error('Invalid email format');
+              }
+              const wasRejected = isInputRejected();
+              const unstage = input.stage();
+              return () => {
+                unstage();
+                isInputRejected.set(wasRejected);
+              };
+            },
+          }
+        );
+      };
+
+      const takeSnapshot = control._getTransactionSnapshot!;
+      const restoreSnapshot = control._restoreTransactionSnapshot!;
+      control._getTransactionSnapshot = () => ({
+        ...takeSnapshot(),
+        isInputRejected: isInputRejected(),
+      });
+      control._restoreTransactionSnapshot = (snapshot, persist) => {
+        isInputRejected.set(Boolean(snapshot.isInputRejected));
+        restoreSnapshot(snapshot, persist);
+      };
+    }
+    return control;
   },
 
   number: (options?: Partial<FormNumberOptions>) => {
@@ -320,7 +367,9 @@ export const spForm = {
 
     // Create signal with appropriate initial value
     const signal = isDebounced
-      ? sp<number | null>(null)
+      ? sp<number | null>(
+          options.initial === undefined ? null : getValidValue(options.initial),
+        )
       : sp<number>(getValidValue(init));
 
     // Apply transform based on signal type

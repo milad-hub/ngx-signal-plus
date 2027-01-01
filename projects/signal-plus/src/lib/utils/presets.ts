@@ -19,23 +19,23 @@
  *
  * @example Counter Usage
  * ```typescript
- * const counter = signalPlus.presets.counter({
+ * const counter = spPresets.counter({
  *   initial: 0,
  *   min: 0,
  *   max: 100
- * });
- * counter.value++; // Validates and tracks history
+ * }).build();
+ * counter.update(n => n + 1); // Validates and tracks history
  * counter.undo();  // Reverts to previous value
  * ```
  *
  * @example Form Input Usage
  * ```typescript
- * const username = signalPlus.presets.formInput({
+ * const username = spPresets.formInput({
  *   initial: '',
  *   key: 'username',
  *   validator: value => value.length >= 3,
  *   debounce: 300
- * });
+ * }).build();
  *
  * username.subscribe(value => {
  *   validateForm();
@@ -84,18 +84,18 @@ export const presets = {
    *
    * @example Basic Counter
    * ```typescript
-   * const counter = signalPlus.presets.counter();
-   * counter.value++; // Validates and tracks
+   * const counter = spPresets.counter().build();
+   * counter.update(n => n + 1); // Validates and tracks
    * counter.undo();  // Reverts increment
    * ```
    *
    * @example Bounded Counter
    * ```typescript
-   * const score = signalPlus.presets.counter({
+   * const score = spPresets.counter({
    *   initial: 0,
    *   min: 0,
    *   max: 100
-   * });
+   * }).build();
    *
    * score.update(v => v + 10); // Validates range
    * ```
@@ -133,13 +133,13 @@ export const presets = {
    *
    * @example Basic Toggle
    * ```typescript
-   * const darkMode = signalPlus.presets.toggle(false);
+   * const darkMode = spPresets.toggle(false).build();
    * darkMode.update(v => !v); // Toggles and tracks
    * ```
    *
    * @example Persistent Toggle
    * ```typescript
-   * const theme = signalPlus.presets.toggle(false)
+   * const theme = spPresets.toggle(false)
    *   .persist('theme-mode')
    *   .build();
    *
@@ -175,21 +175,21 @@ export const presets = {
    *
    * @example Text Input
    * ```typescript
-   * const username = signalPlus.presets.formInput({
+   * const username = spPresets.formInput({
    *   initial: '',
    *   key: 'username',
    *   validator: value => value.length >= 3,
    *   debounce: 300
-   * });
+   * }).build();
    * ```
    *
    * @example Number Input
    * ```typescript
-   * const age = signalPlus.presets.formInput({
+   * const age = spPresets.formInput({
    *   initial: 0,
    *   validator: value => value >= 0 && value <= 120,
    *   debounce: 500
-   * });
+   * }).build();
    *
    * age.subscribe(value => {
    *   if (age.isValid()) {
@@ -221,7 +221,7 @@ export const presets = {
    *
    * @example
    * ```typescript
-   * const search = signalPlus.presets.searchField();
+   * const search = spPresets.searchField().build();
    * search.subscribe(value => performSearch(value));
    * ```
    */
@@ -239,7 +239,7 @@ export const presets = {
    *
    * @example
    * ```typescript
-   * const theme = signalPlus.presets.persistentToggle(false, 'theme-mode');
+   * const theme = spPresets.persistentToggle(false, 'theme-mode').build();
    * theme.subscribe(isDark => updateTheme(isDark));
    * ```
    */
@@ -275,7 +275,7 @@ export const validators = {
     /** Creates a validator for checking maximum string length */
     maxLength: (max: number) => (x: string) => x.length <= max,
     /** Creates a validator for matching string against a pattern */
-    pattern: (regex: RegExp) => (x: string) => regex.test(x),
+    pattern: (regex: RegExp) => (x: string) => String(x).search(regex) !== -1,
   },
   array: {
     /** Ensures array is not empty */

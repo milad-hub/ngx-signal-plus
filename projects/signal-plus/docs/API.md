@@ -72,9 +72,20 @@ How a call site finds its scope:
 
 `setGlobalQueryClient()` still works and still targets the module-level scope when called outside an injection context. Treat it as browser-only; under SSR pass `defaultQueryOptions` to `provideSignalPlus()` instead, so each request gets its own client.
 
-Middleware follows the scope it was registered in. Register inside the injector — in a component or an `APP_INITIALIZER` — for it to apply to that request only; register at module top level and it stays global, as before.
+Zoneless server rendering needs one more option. Without zone.js, Angular does not know that a query is running and sends the page before the data arrives. Pass Angular's `PendingTasks` class so that rendering waits for running queries, including their retries. A query whose component is destroyed is no longer waited for, unless a `fetchQuery`, `prefetchQuery` or `refetchQueries` call still needs its request:
 
-Each scope creates its own `QueryClient` on first use, and that client's cache schedules a garbage-collection timer. The timer is browser-only — it is never scheduled on the server, so an SSR request leaves nothing running behind it — but it is not currently cancelled when an injector is destroyed. Use `provideSignalPlus()` at the application root rather than per route until scope teardown is wired into the query cache's eviction path.
+```ts
+import { PendingTasks } from "@angular/core";
+import { provideSignalPlus } from "ngx-signal-plus";
+
+provideSignalPlus({ pendingTasks: PendingTasks });
+```
+
+Angular 18 calls the class `ExperimentalPendingTasks`. Earlier versions have neither the class nor zoneless rendering, which is why the library cannot use it by itself. Applications with zone.js do not need the option, and it has no effect in the browser. It covers the scope's own `QueryClient`, not one supplied through `setGlobalQueryClient()`.
+
+Middleware follows the scope it was registered in. Register inside the injector — in a component or an `APP_INITIALIZER` — for it to apply to that request only; register at module top level and it stays global: it also runs for signals built in a provided scope, before the scope's own middleware. When both registered the same `name`, only the scope's one runs.
+
+Each scope creates its own `QueryClient` on first use, and that client's cache schedules a garbage-collection timer. That timer is browser-only. Individual queries also use timers on the server, for `staleTime` and `cacheTime`, but these neither delay the response nor keep the Node process alive. Destroying the injector cancels all of them and releases the cached data. A client you supply through `setGlobalQueryClient()` is yours to manage and is left running.
 
 ## Core Signal Creation
 
@@ -137,6 +148,10 @@ console.log(email.value, email.isValid());
 console.log(age.value, age.isValid());
 ```
 
+`spForm.email` is invalid while it is empty or malformed, with or without `debounce`. When debounced input is rejected, a field keeps its last accepted value and reports invalid until a later write is accepted or the field is reset.
+
+`spForm.number` rounds every written value to a whole number and limits it to `min` and `max`. The initial value is limited but not rounded. For decimals, use `sp()` with your own `transform`.
+
 ## Enhance Existing Angular Signals
 
 ### `enhance(signal)`
@@ -173,6 +188,8 @@ console.log(view.value); // follows readOnly
 view.setValue(5); // throws SP-SRC_001
 ```
 
+Value, validation, `isDirty` and `pipe` always use the source's current value. With `build()` in an injection context, source changes also reach history, persistence and subscribers. A stored value never replaces the source's value.
+
 ## SignalBuilder (exported as `spSignalBuilder`)
 
 ```ts
@@ -195,6 +212,14 @@ Common builder methods:
 - `debounce`, `distinct`
 - `persist`, `withHistory`
 - `onError`, `debug`, `monitor`, `build`
+
+`withHistory(n)` keeps the last `n` states, including the current one, so `withHistory(10)` allows nine undo steps, and 0 or 1 allows none. Without a number, history is unlimited.
+
+`persist()` without a key stores nothing. An `undefined` value cannot be stored: its key is removed, and the next load starts from the initial value.
+
+`map()` changes the type of the value. It keeps error handlers, history, debounce, `distinct` and the storage key, but not validators or transforms. Use a new storage key if the old one may still hold values of the earlier type.
+
+Async validators run after a write, not for the initial value.
 
 ## SignalPlus Interface (runtime behavior)
 
@@ -227,17 +252,25 @@ interface SignalPlus<T> {
 }
 ```
 
+A persisted signal listens for changes from other tabs. When it is built in an injection context, such as a component's field initializer, that listener is removed when the context is destroyed. The signal itself keeps working, and input still waiting for its debounce is still stored. Build a signal that must outlive a component in a root service, or call `destroy()` yourself when there is no injection context.
+
+- `writable` follows the same path as `setValue`: writes are validated, transformed, stored and recorded. For a signal enhanced from a writable source, it is the source itself.
+- `hasChanged` compares the value with `previousValue`, and `isDirty` with `initialValue`, both by content. `Map`, `Set`, `Date` and nested objects are supported.
+- With `debounce`, several `update()` calls within one delay build on each other. A rejected write is passed to `onError`. Without a handler, it is thrown from the timer. On the server there is no delay. A write still waiting when the last subscriber leaves is applied and stored when its delay ends, unless another tab stores a value after it was made; `destroy()` drops it.
+- `reset`, `undo` and `redo` do nothing after `destroy()`.
+- `pipe` infers the result type for up to four operators. Give the type yourself for more: `pipe<string>(...)`.
+
 ## Operators
 
 An operator is a function from a signal to a signal, applied by calling it with the source: `spMap(fn)(source)`. Raw Angular signals have no `pipe` method, so operators are composed by nesting.
 
 `spDebounceTime`, `spDelay`, `spThrottleTime`, `spSkip`, `spTake` and `spMerge` create effects and must be called from an injection context. Their writes run inside `untracked()`, so they work on every Angular version in the peer range, including 16 through 18, where a synchronous signal write inside an `effect()` throws `NG0600`. `spMap`, `spFilter`, `spDistinctUntilChanged` and `spCombineLatest` are computed-based and may be called anywhere.
 
-`spDebounceTime` and `spDelay` schedule timers and cancel any pending one when the injection context is destroyed. `spThrottleTime` schedules no timer at all — it is leading-only and drops values inside the throttle window rather than deferring them — so a destroyed context leaves it with nothing to cancel.
+`spDebounceTime` and `spDelay` schedule timers and cancel any pending one when the injection context is destroyed. `spThrottleTime` schedules no timer at all — it is leading-only and drops values inside the throttle window rather than deferring them — so a destroyed context leaves it with nothing to cancel. `spDelay` delivers every value in order, each after its own delay; use `spDebounceTime` to keep only the last one. The throttle window of `spThrottleTime` starts when the operator first runs, so a change soon after creation is dropped too.
 
 ### `spMap`, `spFilter`
 
-Applies projection and predicate-style filtering to signal values.
+Applies projection and predicate-style filtering to signal values. `spFilter` always passes `null` and `undefined`, and shows the source's first value even when the predicate rejects it.
 
 ```ts
 import { signal } from "@angular/core";
@@ -330,6 +363,8 @@ console.log(spDebug.getActiveSignals());
 console.log(spDebug.exportState());
 ```
 
+On a server with `provideSignalPlus()`, each request has its own debug state. Read it inside that request's injection context.
+
 ### `spMonitor`
 
 Collects opt-in signal performance metrics for update frequency and execution cost tracking.
@@ -344,6 +379,8 @@ console.log(spMonitor.getHotSignals());
 console.log(spMonitor.getSlowSignals(2));
 console.log(spMonitor.exportMetrics("json"));
 ```
+
+`getSlowSignals()` without an argument uses the `slowThresholdMs` given to `.monitor()`, or 16 ms. Debug and monitor records of a built signal are removed when it is destroyed, or with the injection context it was built in.
 
 ### `spEffect(callback, options?)`
 
@@ -385,7 +422,9 @@ const fullName = spComputed(() => `${first()} ${last()}`, {
 console.log(fullName.value);
 ```
 
-`spComputed()` does not expose mutable APIs such as `set`, `setValue`, `update`, or `pipe`.
+`spComputed()` does not expose mutable APIs such as `set`, `setValue`, `update`, or `pipe`. Writing through `writable` throws `SpError` `SRC_001`.
+
+The value is always current, without waiting for effects. `undo()` and `redo()` show an earlier value until a source changes. `persist` saves the latest value for other code to read. It is not used as a starting value, because the computed value is newer.
 
 ## Form Groups
 
@@ -402,7 +441,6 @@ const login = spFormGroup(
     password: spForm.text("", { minLength: 8 }),
   },
   {
-    persistKey: "login-form",
     validators: [(v) => (v.password.length >= 8 ? true : "Password too short")],
   },
 );
@@ -411,13 +449,21 @@ login.patchValue({ email: "user@example.com" });
 console.log(login.value(), login.isValid(), login.errors());
 ```
 
+`submit()` and `validate()` apply input still waiting for a control's debounce before they check the group. `submit()` returns the values, or `null` when the group is invalid.
+
+`setValue()` and `patchValue()` apply all given values or, when a control rejects one, none of them, and throw. Debounced controls check the value at once, together with the other values given and input still waiting in the group, and apply it after their delay. `errors()` shows each validator's message, `Validation failed` when the validator returned `false`, and `Invalid` when there is no message. Groups that share a control share its touched and dirty state.
+
+`markAsPristine()` keeps the current values and makes them the baseline for the group's `isDirty()`. Use `reset()` to go back to the initial values.
+
+Pass `persistKey` to save the group's values to `localStorage` and restore them on the next load. Every committed change is saved, including one made through `getControl()`; a debounced control is saved when its value lands. On restore, a stored field that fails its control's validation is skipped and the others are still applied. It stores every control as plain text, so never use it on a group that holds a password, a token, or other sensitive data.
+
 ## Async State
 
 ### `spAsync(options)`
 
 Builds a reusable async state container with loading, error, retry, cache, and manual refetch controls.
 
-`reset()` invalidates in-flight work, so an earlier fetch or retry cannot overwrite the reset state. `invalidate()` does not cancel active work.
+`reset()` cancels a waiting `autoFetch` and invalidates in-flight work, so an earlier fetch or retry cannot overwrite the reset state. `mutate()` also wins over a fetch already in flight. `invalidate()` does not cancel active work, but its response is not cached, and the next `refetch()` starts a new request. An error thrown by `onSuccess` or `onError` is logged and does not change the result or cause a retry.
 
 ```ts
 import { spAsync } from "ngx-signal-plus";
@@ -459,11 +505,13 @@ console.log(todos.findById("1"));
 console.log(todos.count(), todos.isEmpty());
 ```
 
+`update` can change an item's id, and returns `false` when another item already has the new one. `updateMany` applies its changes in order, also when an id appears twice. `withHistory` keeps the last 50 states, or `maxHistory`. Collection changes inside a transaction roll back with it.
+
 ## Middleware / Plugin System
 
 ### Register middleware (`spUseMiddleware`)
 
-Registers middleware hooks that run during signal updates for cross-cutting concerns. Registered middleware is executed by built signals in normal `set`, `setValue`, and `update` paths.
+Registers middleware hooks that run during signal updates for cross-cutting concerns. Registered middleware is executed by built signals in normal `set`, `setValue`, and `update` paths. When a transaction rolls back, `onSet` does not run; the optional `onRollback` hook receives the discarded value as `oldValue` and the restored one as `newValue`.
 
 ```ts
 import { spUseMiddleware, spLoggerMiddleware } from "ngx-signal-plus";
@@ -485,6 +533,8 @@ spUseMiddleware(
 );
 ```
 
+A rollback is reported as one more event. Middleware names are unique, so pass a second argument to run more than one tracker: `spAnalyticsMiddleware(tracker, "billing")`.
+
 ### Manage middleware (`spRemoveMiddleware`, `spClearMiddleware`, `spGetMiddlewareCount`)
 
 Provides lifecycle controls for middleware registration and registry inspection.
@@ -501,7 +551,7 @@ spClearMiddleware();
 
 ### `spTransaction`
 
-Runs a block atomically. Every signal written inside the block is tracked automatically, and if the block throws, each tracked signal is restored to the value it held before the block ran. No registration call is required.
+Runs a block atomically. Persisted signals are written to storage once, when the transaction ends, and a rolled-back write is never stored. Every signal written inside the block is tracked automatically, and if the block throws, each tracked signal is restored to the value it held before the block ran. No registration call is required.
 
 ```ts
 import { sp, spTransaction } from "ngx-signal-plus";
@@ -525,7 +575,17 @@ try {
 }
 ```
 
-Writes made through `set`, `setValue`, `update`, `reset`, `undo` and `redo` are all tracked. The error thrown out of a failed transaction is a `TransactionError` carrying `modifiedSignals`, `originalValues`, `attemptedValues` and `rollbackSuccessful`. Transactions cannot be nested; a nested call rejects, which fails the outer transaction and rolls it back.
+Writes made through `set`, `setValue`, `update`, `reset`, `undo` and `redo` are all tracked, and so are changes to an `spCollection`. Debounced writes land when the block ends, without waiting for their delay, and one that fails validation rolls the transaction back. This includes debounced writes that subscribers make meanwhile; if those never stop, the transaction fails. The error thrown out of a failed transaction is a `TransactionError` carrying `modifiedSignals`, `originalValues`, `attemptedValues` and `rollbackSuccessful`. Transactions cannot be nested; a nested call rejects, which fails the outer transaction and rolls it back.
+
+The block must be synchronous, because a write made after an `await` would be outside the transaction. An `async` block fails with a `TransactionError` before it runs. When the build compiles `async` functions to an older form, as the Angular CLI does for applications with zone.js, or when a plain function returns a promise, the library can only tell once the block has returned: it throws the same error and rolls back the writes made so far, but JavaScript cannot stop the rest of the block, so writes after the first `await` still happen. Treat the error as a bug to fix rather than one to catch, and do the asynchronous work first:
+
+```ts
+const user = await loadUser();
+spTransaction(() => {
+  a.setValue(user.a);
+  b.setValue(user.b);
+});
+```
 
 ### `spBatch`
 
@@ -549,7 +609,7 @@ spBatch(() => {
 
 Notifications are coalesced per signal and delivered in order of first write. Debug recording and async validation are deferred with them, so a batch produces no intermediate reactions. Signals written outside a batch notify immediately, as before.
 
-`spBatch` does not roll back. If the block throws, the writes stand and the pending notifications are still delivered before the error propagates, so subscribers never observe stale state. Nested `spBatch` calls join the outermost batch, which owns the single flush. A subscriber that writes during the flush notifies immediately, and a signal destroyed inside the batch delivers nothing.
+`spBatch` does not roll back. If the block throws, the writes stand and the pending notifications are still delivered before the error propagates, so subscribers never observe stale state. Nested `spBatch` calls join the outermost batch, which owns the single flush. A subscriber that writes during the flush notifies immediately and replaces that signal's waiting value, and a signal destroyed inside the batch delivers nothing.
 
 ### Transaction state helpers
 
@@ -591,9 +651,17 @@ Defines reactive, cached server-state reads with refetching and stale-state hand
 
 Query results expose an idempotent `destroy()` method for manual cleanup. Signal-based `enabled` values react to changes when the query is created in an Angular injection context; outside one, the initial value is used without polling.
 
-For a shared cached query, `enabled` is evaluated per observer, so a disabled consumer does not prevent another enabled consumer from fetching.
+For a shared cached query, `enabled` is evaluated per observer, so a disabled consumer does not prevent another enabled consumer from fetching. A disabled query still shows what is in the cache, and `refetch()` still works.
 
-Set `cacheTime: 0` to evict an inactive query immediately.
+A key can contain signals, as in `["user", userId]`. In an injection context the query moves to the matching cache entry when they change; outside one, they are read at creation and before each refetch. A response is not stored if the key changed while it was loading, and `initialData` applies only to the first key. Entries are identified by the content of the key. The `equals` function of a `QueryKey` object is not used.
+
+Set `cacheTime: 0` to evict an inactive query immediately. The time counts from the moment the last consumer is destroyed.
+
+`placeholderData` is a value, or a function returning one, that `data()` shows while the first load runs. It is not cached, and `isLoading()` stays true. With `structuralSharing`, on by default, data that is equal after a refetch keeps its reference, so computed values and templates that use it do not run again. It applies to plain objects and arrays.
+
+With `refetchOnWindowFocus`, on by default, focusing the window refetches stale data only. `isStale()` is always true with the default `staleTime` of 0. With `refetchInterval`, polling runs while the query has a consumer, also after a failed fetch.
+
+A number for `retryDelay` is the delay before the first retry and doubles for each later one. Pass a function, such as `() => 1000`, for a fixed delay.
 
 ```ts
 import { spQuery, createQuery } from "ngx-signal-plus";
@@ -614,18 +682,25 @@ usersQuery.invalidate();
 
 A query occupies exactly one of four positions, and the signals naming them are mutually exclusive — never two at once:
 
-| Signal      | Meaning                                                                                                 |
-| ----------- | ------------------------------------------------------------------------------------------------------- |
-| `isIdle`    | Nothing has been attempted or seeded. Any fetch, any result, and any `initialData` ends it permanently. |
-| `isLoading` | A fetch is in flight and there is no data to show yet.                                                  |
-| `isSuccess` | The last fetch, or a direct cache write, produced data.                                                 |
-| `isError`   | The last fetch failed. `data` may still hold the previous value, but the query does not claim success.  |
+| Signal      | Meaning                                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `isIdle`    | There is no data and nothing is running: nothing has been loaded yet, or the first load was cancelled.                         |
+| `isLoading` | A fetch is in flight and there is no data to show yet.                                                                         |
+| `isSuccess` | The last fetch, or a direct cache write, produced data, or a refetch has cleared an earlier error and data is still available. |
+| `isError`   | The last fetch failed. `data` may still hold the previous value, but the query does not claim success.                         |
 
 `isFetching` and `isStale` sit outside that set on purpose. A background refetch of data already present is both fetching and successful, and staleness is orthogonal to all four.
 
 A query created with `initialData` starts as `isSuccess`, not `isIdle`, and starts stale so it still refetches on its first subscription. A failed refetch after a success reports `isError` with `isSuccess` false.
 
 Every state change reaches subscribed observers, including the transition to stale for entries written straight into the cache with `setQueryData`. Reading a query with `getState()` never changes it.
+
+#### Writes, invalidation and callbacks
+
+- `setQueryData` during a fetch wins: the response of that fetch is ignored and the entry is marked stale. If the write was an updater function on a key that had no data yet, a watched query fetches again at once, because the written value may be incomplete.
+- `setQueryData` on a new key stores a value without a fetcher. The first `spQuery` or `fetchQuery` on that key supplies one. A plain value counts as fresh for `staleTime`; an updater function's result, or `markStale`, makes it stale.
+- `invalidateQueries` during a fetch lets that fetch finish, and then a watched query fetches once more.
+- `onSuccess`, `onError` and `onSettled` run after the state is updated. An error thrown by one is logged to the console and never causes a retry.
 
 ### `spMutation` / `createMutation`
 
@@ -645,6 +720,10 @@ const deleteUser = createMutation((id: string) => fetch(`/api/user/${id}`, { met
 await deleteUser.mutateAsync("1");
 ```
 
+Calls with different input run side by side, each with its own request, callbacks and promise. The signals (`data`, `error`, `isLoading`, `variables`) follow the latest call. Requests can reach the server in any order, so `await` each call when order matters. Repeating the latest call with equal input while it is running returns the same promise and sends nothing. Plain objects, arrays and dates are compared by content; anything else, such as a `File` or a class instance, by reference.
+
+`retry` repeats only `mutationFn`. If `onMutate` rejects, the request is not sent and the mutation fails. `reset()` clears the state at once; a request already sent still runs its callbacks but no longer changes the signals.
+
 ### Global client getter
 
 Returns the shared query client instance so you can invalidate or update cache globally.
@@ -660,6 +739,8 @@ qc.invalidateQueries(["users"]);
 
 Creates a query that enables when every dependency is defined, non-null, and not `false`. Values such as `0` and `''` remain valid dependencies.
 
+While a dependency is missing, the query shows no data. `initialData` applies only to the first dependency values the query loads, so it never appears for another user. Put the dependency in the key, as below, so that each value has its own cache entry. With a fixed key, changing a dependency drops the cached data and fetches again, and queries with different dependency values overwrite each other.
+
 ```ts
 import { signal } from "@angular/core";
 import { createDependentQuery } from "ngx-signal-plus";
@@ -672,6 +753,8 @@ const profileQuery = createDependentQuery(["profile", userId], () => fetch(`/api
 ### `spInfiniteQuery` / `createInfiniteQuery`
 
 Handles paginated and infinite-scroll patterns with page tracking and next-page fetching.
+
+Pages are stored in the query cache as one entry. `refetch()` and `invalidateQueries` load again every page that was loaded, and queries on one key share their pages and requests. Return `undefined` or `null` from `getNextPageParam` when there is no next page. `fetchNextPage()` waits for a reload in progress, and calls made while the next page is loading share its request. A `refetch()` or invalidation during that time reloads every page once it has arrived. Infinite queries do not refetch by age, on window focus or on reconnect.
 
 Infinite-query results expose the same idempotent `destroy()` cleanup method. Angular-owned queries are cleaned up with their owner.
 
@@ -691,7 +774,9 @@ console.log(feed.pages(), feed.hasNextPage());
 
 ### Optimistic mutation updates
 
-Updates cached query data immediately, then rolls back automatically if the mutation fails.
+Updates cached query data immediately, then rolls back automatically if the mutation fails. Only the failed mutation's change is undone: pending updates and direct writes made after it are applied again without it, so `updater` can run more than once and must return a new value instead of changing `current`.
+
+The result of any fetch that overlaps a pending optimistic update is ignored, because it may not include the change. The query is invalidated once the last pending update settles.
 
 ```ts
 import { spMutation } from "ngx-signal-plus";
@@ -709,7 +794,7 @@ const addTodo = spMutation({
 
 ### Query prefetching
 
-Warms the cache ahead of navigation or user intent to reduce loading states on next screen.
+Warms the cache ahead of navigation or user intent to reduce loading states on next screen. It sends no request while the cached data is fresh, so set `staleTime` to benefit from it. The promise rejects when the request fails.
 
 ```ts
 import { getGlobalQueryClient } from "ngx-signal-plus";
@@ -874,7 +959,7 @@ Guarding browser APIs is not by itself enough for server-side rendering. One Nod
 
 The package also exports all primary types for strong typing:
 
-- Scoping: `SignalPlusScope`, `SignalPlusScopeOptions`
+- Scoping: `SignalPlusScope`, `SignalPlusScopeOptions`, `PendingTaskRegistry`
 - Core: `ReadonlySignalPlus`, `SignalPlus`, `BuilderOptions`, `SignalOptions`, `SignalHistory`, `SignalState`, `Validator`, `Transform`, `ErrorHandler`, `AsyncValidator`
 - Developer Experience: `DebugSignalState`, `SpEffectOptions`, `SpEffectController`
 - Monitoring: `SpMonitorOptions`, `SignalPerformanceState`

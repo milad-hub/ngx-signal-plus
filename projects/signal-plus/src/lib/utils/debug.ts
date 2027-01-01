@@ -1,17 +1,24 @@
 import { DebugSignalState } from '../models/developer-experience.model';
+import { _getModuleScope, _resolveScope, SignalPlusScope } from '../core/scope';
+import { isBrowser } from './platform';
 
-type InternalDebugState = DebugSignalState;
+type DebugRegistry = SignalPlusScope['debug'];
 
-const states = new Map<string, InternalDebugState>();
-let globalEnabled = true;
+const registryOf = (scope: SignalPlusScope): DebugRegistry =>
+  (isBrowser() ? _getModuleScope() : scope).debug;
 
-const ensureState = (name: string): InternalDebugState => {
+const currentRegistry = (): DebugRegistry => registryOf(_resolveScope());
+
+const ensureState = (
+  { states }: DebugRegistry,
+  name: string,
+): DebugSignalState => {
   const existing = states.get(name);
   if (existing) {
     return existing;
   }
 
-  const created: InternalDebugState = {
+  const created: DebugSignalState = {
     name,
     updates: 0,
     enabled: true,
@@ -22,55 +29,101 @@ const ensureState = (name: string): InternalDebugState => {
   return created;
 };
 
+export function _trackDebugSignal<T>(
+  scope: SignalPlusScope,
+  name: string,
+  initialValue: T,
+): void {
+  const registry = registryOf(scope);
+  const state = ensureState(registry, name);
+  registry.owners.set(name, (registry.owners.get(name) ?? 0) + 1);
+  if (!registry.isEnabled || !state.enabled) {
+    return;
+  }
+
+  state.lastValue = initialValue;
+  if (state.lastUpdated === null) {
+    state.lastUpdated = Date.now();
+  }
+}
+
+export function _releaseDebugSignal(
+  scope: SignalPlusScope,
+  name: string,
+): void {
+  const { owners, states } = registryOf(scope);
+  const remaining = (owners.get(name) ?? 0) - 1;
+  if (remaining > 0) {
+    owners.set(name, remaining);
+    return;
+  }
+  owners.delete(name);
+
+  const state = states.get(name);
+  if (state?.enabled) {
+    states.delete(name);
+  } else if (state) {
+    state.lastValue = undefined;
+  }
+}
+
+export function _recordDebugUpdate<T>(
+  scope: SignalPlusScope,
+  name: string,
+  value: T,
+): void {
+  const registry = registryOf(scope);
+  const state = ensureState(registry, name);
+  if (!registry.isEnabled || !state.enabled) {
+    return;
+  }
+
+  state.lastValue = value;
+  state.updates += 1;
+  state.lastUpdated = Date.now();
+}
+
 export const spDebug = {
   trackSignal<T>(name: string, initialValue: T): void {
-    const state = ensureState(name);
-    state.lastValue = initialValue;
-    if (state.lastUpdated === null) {
-      state.lastUpdated = Date.now();
-    }
+    _trackDebugSignal(_resolveScope(), name, initialValue);
   },
 
   recordUpdate<T>(name: string, value: T): void {
-    const state = ensureState(name);
-    state.lastValue = value;
-
-    if (!globalEnabled || !state.enabled) {
-      return;
-    }
-
-    state.updates += 1;
-    state.lastUpdated = Date.now();
+    _recordDebugUpdate(_resolveScope(), name, value);
   },
 
   enable(name: string): void {
-    ensureState(name).enabled = true;
+    ensureState(currentRegistry(), name).enabled = true;
   },
 
   disable(name: string): void {
-    ensureState(name).enabled = false;
+    ensureState(currentRegistry(), name).enabled = false;
   },
 
   enableAll(): void {
-    globalEnabled = true;
+    currentRegistry().isEnabled = true;
   },
 
   disableAll(): void {
-    globalEnabled = false;
+    currentRegistry().isEnabled = false;
   },
 
   getActiveSignals(): string[] {
-    return Array.from(states.values())
+    return Array.from(currentRegistry().states.values())
       .filter((state) => state.enabled)
       .map((state) => state.name);
   },
 
   exportState(): DebugSignalState[] {
-    return Array.from(states.values()).map((state) => ({ ...state }));
+    return Array.from(currentRegistry().states.values()).map((state) => ({
+      ...state,
+    }));
   },
 
   clear(): void {
-    states.clear();
-    globalEnabled = true;
+    const registry = currentRegistry();
+    registry.states.clear();
+    registry.owners.clear();
+    registry.isEnabled = true;
   },
 };

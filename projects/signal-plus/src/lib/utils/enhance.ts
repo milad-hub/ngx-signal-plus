@@ -83,7 +83,7 @@ import { SignalBuilder } from '../core/signal-builder';
  *   .validate(n => n >= 0)
  *   .build();
  *
- * counter.value++; // Persisted and validated
+ * counter.update(n => n + 1); // Persisted and validated
  * ```
  *
  * @example Form Input Enhancement

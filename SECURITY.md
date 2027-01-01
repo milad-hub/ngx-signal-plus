@@ -7,8 +7,8 @@ branches for older releases.
 
 | Version | Supported |
 | ------- | --------- |
-| 2.9.x   | Yes       |
-| < 2.9   | No        |
+| 3.x     | Yes       |
+| < 3.0   | No        |
 
 ## Reporting a vulnerability
 
@@ -35,12 +35,10 @@ Reports that are in scope include:
 
 - State from `localStorage` or a cross-tab `storage` event reaching application
   state in a way the application cannot defend against. Persisted payloads are
-  parsed and restored by the signal builder, `spComputed`, `spCollection`, and
-  `spFormGroup`.
-- Data from one server-side rendered request becoming visible to another. The
-  query cache, the middleware registry, and the transaction context are
-  currently module-scoped, so this is a known weakness rather than a
-  hypothetical one.
+  parsed and restored by the signal builder, `spCollection`, and `spFormGroup`.
+- Data from one server-side rendered request becoming visible to another in an
+  application that uses `provideSignalPlus()`, which gives each request its own
+  query cache, middleware registry, debug records, and transaction context.
 - Validation that can be bypassed in a way that lets invalid state through a
   documented guard, including asynchronous validators.
 - Disclosure of application state or storage keys through diagnostics that run
@@ -49,6 +47,9 @@ Reports that are in scope include:
 
 Out of scope:
 
+- Shared state under server-side rendering without `provideSignalPlus()`. The
+  library then keeps that state in module-level variables, which every request
+  of the process shares. This is documented, and the provider is the fix.
 - Vulnerabilities in build and test tooling that never reaches a consuming
   application — Angular CLI, Karma, ESLint, Prettier, `ng-packagr` and their
   dependency trees. These are tracked through Dependabot instead.
@@ -62,9 +63,9 @@ Out of scope:
 
 ## Known weaknesses
 
-Some of the behavior described above is already known and scheduled rather than
-undiscovered. Cross-request state sharing under server-side rendering and
-unvalidated restoration of persisted payloads are both tracked, and the `ssr`
-topic has been removed from this repository until the first is fixed. A report
-that these exist is welcome but will be closed as already known; a report that
-demonstrates a concrete exploitation path beyond them is valuable.
+The signal builder and `spCollection` restore persisted payloads without
+checking them first. A restored signal reports `isValid()` as false when its
+validators reject the value, but still holds it; a collection checks nothing.
+Treat restored values as untrusted input. A report that this exists is welcome
+but will be closed as already known; a report that demonstrates a concrete
+exploitation path beyond it is valuable.

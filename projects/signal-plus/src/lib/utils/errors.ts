@@ -86,6 +86,14 @@ export class SpError extends Error {
   }
 }
 
+function describeValue(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
 export function formatSpError(
   code: SpErrorCode,
   message: string,
@@ -102,7 +110,7 @@ export function formatSpError(
       result += `\n  Validator: ${context.validatorName}`;
     }
     if (context.currentValue !== undefined) {
-      result += `\n  Current value: ${JSON.stringify(context.currentValue)}`;
+      result += `\n  Current value: ${describeValue(context.currentValue)}`;
     }
     if (context.expectedValue) {
       result += `\n  Expected: ${context.expectedValue}`;

@@ -78,6 +78,22 @@ describe('ngx-signal-plus consumer smoke', () => {
     expect(app.taken()).toBe(7);
   });
 
+  it('delivers later changes through the timed operators', async () => {
+    const wait = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    await wait(40);
+    app.source.set(7);
+    fixture.detectChanges();
+    expect(app.throttled()).toBe(7);
+    expect(app.debounced()).toBe(1);
+    expect(app.delayed()).toBe(1);
+
+    await wait(60);
+    expect(app.debounced()).toBe(7);
+    expect(app.delayed()).toBe(7);
+  });
+
   it('validates a form group', () => {
     expect(app.form.isValid()).toBe(false);
     app.form.setValue({ name: 'signal' });

@@ -185,8 +185,8 @@ describe('spInfiniteQuery', () => {
     });
 
     enabled.set(true);
-    TestBed.flushEffects();
     query.destroy();
+    TestBed.flushEffects();
 
     await wait(25);
     expect(calls).toBe(0);

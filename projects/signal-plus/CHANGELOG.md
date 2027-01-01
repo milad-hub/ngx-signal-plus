@@ -4,11 +4,127 @@ All notable changes to `ngx-signal-plus` are documented in this file.
 
 This project follows [Semantic Versioning](https://semver.org/) and is formatted using [Keep a Changelog](https://keepachangelog.com/).
 
-Every version heading below is a release of this package. Each is published to [npm](https://www.npmjs.com/package/ngx-signal-plus) when its branch merges to `main`, so the newest heading can briefly precede its own publish.
+Every version heading below is a release of this package, except the seven named in the next paragraph. Each release is published to [npm](https://www.npmjs.com/package/ngx-signal-plus) when its branch merges to `main`, so the newest heading can briefly precede its own publish.
 
-A few versions were bumped in this repository and never published. Their changes still reached consumers, inside the next release that actually shipped, and they are documented under that release rather than under a heading of their own: **2.3.0** is included in 2.4.0, **2.9.1** and **2.9.2** in 2.9.3, and **2.9.4**, **2.9.5**, **2.9.6** and **2.9.7** in 3.0.0. A changelog records what consumers received, so there is no heading for a version nobody could install. 2.9.4, 2.9.5 and 2.9.7 changed only repository tooling and are not described below, because they altered nothing a consumer can observe.
+A few versions were bumped in this repository and never published. Their changes still reached consumers, inside the next release that actually shipped. Seven of them keep a heading below, so that their changes stay easy to find: **3.0.1** and **3.0.2** are included in 3.0.3, and **3.0.4**, **3.0.5**, **3.0.6**, **3.1.0** and **3.1.1** in 3.2.0. The others are documented under the release that included them: **2.3.0** is included in 2.4.0, **2.9.1** and **2.9.2** in 2.9.3, and **2.9.4**, **2.9.5**, **2.9.6** and **2.9.7** in 3.0.0. 2.9.4, 2.9.5 and 2.9.7 changed only repository tooling and are not described below, because they altered nothing a consumer can observe.
 
 Versions `1.0.0-beta.0` through `1.2.10` are tagged in git but have no GitHub release page. The entries below — including the combined `1.2.x` heading — are the record for that era; the tags remain for anyone who wants the exact tree.
+
+## [3.2.0]
+
+### Added
+
+- **`placeholderData` and `structuralSharing` work.** Both options existed but did nothing. `placeholderData` is shown by `data()` while the first load runs and is never cached. With `structuralSharing`, on by default, a refetch that returns equal data keeps the same object, and a partly changed response keeps the parts that did not change.
+- **`maxHistory` of `spCollection` and `slowThresholdMs` of `.monitor()` are respected.** `maxHistory` still defaults to 50. `spMonitor.getSlowSignals()` without an argument uses each signal's own threshold, and 16 ms where none is set.
+- **Middleware can handle a rollback** with the optional `onRollback` hook. The logger and analytics middleware report it. `spAnalyticsMiddleware(tracker, name)` accepts a name, so two trackers can run side by side.
+
+### Changed
+
+These follow from the fixes below, and an application may notice them:
+
+- `spInfiniteQuery` reloads every loaded page on `refetch()`, and reacts to `invalidateQueries`.
+- With the default `staleTime` of 0, `isStale()` of a query is true as soon as its data arrives. It used to stay false, while `getQueryState()` said true.
+- Window focus refetches a query only when its data is stale.
+- `spDelay` delivers every value, each after its own delay. It used to drop a value when the next one came within the delay, which is what `spDebounceTime` does.
+- `form.errors()` shows the validator's own message, where it said `Invalid`.
+- `spComputed` shows the computed value from the start, not the one stored by an earlier visit.
+- Updating a collection item with an id that another item has is refused and returns `false`.
+- `withHistory(0)` keeps no undo steps. It used to keep an unlimited history, as `withHistory()` still does.
+- `SignalPlusService.counter()` has no minimum unless you set `min`. It refused negative values, while the documentation said there was no limit.
+- `prefetchQuery` sends no request while the cached data is fresh.
+- A debounced write still waiting when the last subscriber leaves is applied when its delay ends. It used to be dropped.
+
+### Fixed
+
+- **Closing a component no longer loses the last input.** When the last subscriber left within the debounce delay, the waiting write was cancelled and never stored. `destroy()` still cancels it.
+- **A failed transaction no longer leaves its values in `localStorage`.** Rollback restored the signals but not what they had stored, so the failed value came back on the next load. Persisted signals now write once, when the transaction ends, and a rolled-back write is never stored.
+- **`undo()` and `redo()` are stored.** They changed the signal but not `localStorage`, so the undone value returned on the next load.
+- **Persisted objects with a `value` key are restored whole.** State such as `{ value: 1, label: "one" }` came back as `1`, both on load and from another tab. The stored format is unchanged and existing data still loads.
+- **Saved state loads when `localStorage` is full.** Every read first tried a test write, so a full quota made signals, collections and `spStorageManager` start from their defaults while the data was still there. Reads and removals no longer depend on a write, and a persisted write now costs one storage write instead of two and a delete.
+- **`markAsPristine()` keeps what the user entered.** It reset every control to its initial value. It now accepts the current values as the new baseline for the group's `isDirty()`. `reset()` still returns to the initial values.
+- **Persisted form groups keep complete drafts.** One invalid stored field stopped the restore of every field after it, debounced controls stored their previous value, and a write made through `getControl()` was not stored at all. Fields are now restored one by one, and the group stores every change its controls commit.
+- **Submitting a form uses the latest input.** `submit()` and `validate()` ignored text still waiting for its debounce, so a quick submit sent the previous value. They now apply pending input first.
+- **Rejected debounced input makes the field invalid.** When a debounced value failed validation, the signal kept its old value and still reported valid, so a form could submit data the user had already replaced. `isValid()`, `validate()` and `errors()` now report the rejection until a write is accepted or the signal is reset. Signals without a debounce still throw from the write, as before.
+- **Rollback keeps input typed before the transaction.** Input still waiting for its debounce when a transaction started was lost if the transaction wrote to that signal and failed. It now waits for its debounce again after the rollback, and an earlier rejection is restored with it.
+- **A subscriber can write to a debounced signal while it updates.** That second write lost its timer, could not be cancelled, and could set the signal to `null` after `destroy()`.
+- **`spForm.email` reports malformed addresses.** A malformed initial address counted as valid, malformed text typed over a valid address left the field valid, and after a reset it could bring an earlier address back. With `debounce`, an empty email field is now invalid, as it already was without one and as the documentation said.
+- **Server responses no longer wait for `staleTime`.** In an application using zone.js, Angular treats a pending timer as unfinished work, so the timer behind `staleTime: 5000` held every response back by five seconds. On the server, a query's stale and cache-expiry timers now run outside Angular's zone and do not keep the Node process alive. Staleness and cache expiry work as before.
+- **Destroying an injector releases its query cache.** With `provideSignalPlus()`, the query timers of a finished request held its data in memory for up to `cacheTime`, five minutes by default, and the cache's cleanup timer ran forever. Both are now cancelled when the injector is destroyed, along with any waiting query retry. A query request still in flight at that point runs no callbacks, and later writes to that cache are ignored. A client you passed to `setGlobalQueryClient()` is left alone.
+- **`Infinity` works for `staleTime`, `cacheTime` and `refetchInterval`.** Browsers fire a timer at once when its delay is above about 24.8 days, so data meant never to go stale went stale immediately, data meant to be kept was dropped, and polling ran without pause. No timer is scheduled for such values now.
+- **A callback that throws no longer repeats the request.** An error in `onSuccess` or `onSettled` counted as a failed request, so with `retry: 2` a mutation sent its POST three times and then rolled back an update the server had accepted. Only the request itself is retried now. An error thrown by a callback of `spQuery`, `spMutation` or `spAsync` is logged to the console and does not change the result. The same applies to an observer passed to `Query.subscribe()`, which could also keep other observers from being notified. Query callbacks run after the cache is updated, and not at all for a cancelled query.
+- **Overlapping mutations with different input all run.** `mutate(1); mutate(2); mutate(3)` sent only the first, and all three calls resolved with its result. Each now sends its own request, and the mutation's signals follow the latest call. Repeating the latest call with equal input while it is still running shares one request, so a double click still sends once.
+- **A mutation that fails before its request settles.** A rejected `onMutate` left `isLoading` true for good and kept the optimistic data. It now rolls back, sets `error` and calls `onError`.
+- **`reset()` on a mutation is final.** A request still in flight could write its result over the reset state.
+- **Older results no longer replace newer data.** A fetch already in flight overwrote a later `setQueryData` or optimistic update. That fetch is now ignored and the entry is marked stale. While an optimistic update is pending, no fetch result replaces it, and the query fetches again once the last pending update settles. When an optimistic update fails, only its own change is undone; other updates and later writes stay.
+- **Invalidating during a fetch is honoured.** The response was stored as fresh and the invalidation was lost, in queries and in `spAsync`. A watched query now fetches once more when the running request ends. `spAsync` does not cache the outdated response, and `refetch()` after `invalidate()` starts a new request.
+- **`setQueryData` on a new key no longer blocks the query's own `queryFn`.** A later `spQuery` or `fetchQuery` on that key never called its fetcher, and after an updater function `data()` could become that function. A value written to a new key now counts as fresh for `staleTime`, unless `markStale` is set.
+- **Queries follow signals in their key.** Every signal in a key was hashed to the same value, so `createDependentQuery(["profile", userId], ...)` showed the first user's data for every user. The query now moves to the matching cache entry when the signal changes. With a fixed key, data loaded for an earlier dependency value is dropped and fetched again. A dependent query shows no data while a dependency is missing, a late response or retry is never stored under the wrong key, and `initialData` applies only to the first key and dependency values.
+- **Queries with a signal for `enabled` stay connected.** Disabling one during a fetch left it loading for good, `refetch()` did not reach `data()`, and enabling it again could attach it to an entry that was no longer in the cache. A disabled query now still shows what is in the cache; it only stops fetching by itself.
+- **Exactly one query status is always set.** After a cancelled first load, and while refetching after an error, `isIdle`, `isLoading`, `isSuccess` and `isError` were all false. A cancelled first load is now idle again, and a refetch with data still available reports `isSuccess`.
+- **Mutation `data` and `variables` can become empty.** A result of `undefined`, or `null` as input, left the previous values in place.
+- **`spAsync` stays `loading` while it waits to retry.**
+- **A direct source write is recorded when `distinct()` is on.** Setting the source of `enhance(source).distinct()` changed the value, but skipped history, storage and subscribers.
+- **Signals enhanced from a `computed` follow it everywhere.** Only `value` read the source. `isValid()`, `errors()`, `isDirty()`, `pipe()` and subscribers kept using the value from when the signal was built. History, storage and subscribers now follow it too when `build()` runs in an injection context, and a stored value no longer hides the source's value.
+- **Async validation reports only the latest value.** A slow check of an earlier value could add its error to the newer one, or to a destroyed signal.
+- **A subscriber that writes during an update no longer leaves others behind.** Subscribers later in the list received the new value first and the old one last. They now receive only the newest value. The same applies to a batch opened outside an injection context that writes to signals of a provided scope.
+- **Rollback restores every signal when a subscriber opens a transaction.** That second transaction emptied the list being restored, so the remaining signals kept the failed values. Subscribers are now notified once all signals are restored.
+- **Async transactions are rejected.** `spTransaction(async () => ...)` ended at the first `await`: later writes were outside the transaction and an error rolled nothing back. It now throws a `TransactionError`. A native `async` callback does not run at all. One compiled to an older form, or a plain function that returns a promise, is rolled back to its state before the call, but the library cannot stop what it still does after its first `await`. Await the work first, then write the signals in the transaction.
+- **Persisted signals release their `storage` listener with their component.** Each component instance left one behind for as long as the page was open.
+- **Debug values no longer cross server requests.** `spDebug` kept the values of every request in one place, even with `provideSignalPlus()`.
+- **Global middleware runs for signals in a provided scope.** Middleware registered at module level was skipped for signals built under `provideSignalPlus()`, although the documentation said it applied. A scope's own middleware with the same name takes its place.
+- **Zoneless server rendering can wait for queries.** The page was sent without its query data. Pass Angular's class to the provider, `provideSignalPlus({ pendingTasks: PendingTasks })`, and rendering waits. It is a new option because Angular 16 and 17 do not have that class.
+- **Cache expiry waits for `fetchQuery`.** With a short `cacheTime`, destroying the last query on a key removed the entry while a `fetchQuery` call was still waiting, which ended its retries and kept the result out of the cache. The entry now expires after the call has finished.
+- **Cancelling a query ends a waiting retry at once.** The retry delay used to run to its end first.
+- **Infinite queries use the query cache like other queries.** `invalidateQueries` did nothing to them, `refetch()` dropped every page but the first, and two on one key did not stay in sync. They now share pages and requests, and follow signals in their key. A `null` from `getNextPageParam` ends the list, as `undefined` does. A page that arrives after the pages were replaced is ignored.
+- **Query timers no longer keep an application unstable.** In applications with zone.js, the cache clean-up timer ran inside Angular's zone, so `whenStable()` never resolved and service worker registration waited for its timeout. Clean-up, cache-expiry and `staleTime` timers now run outside it. `refetchInterval` still runs inside.
+- **Polling starts and resumes reliably.** `refetchInterval` did not start when the first fetch failed, nor for a new subscriber while the data was fresh, and a removed entry could keep polling.
+- **`cacheTime` counts from the last use.** It was counted from the last fetch, so a query that had been open for a while could be dropped as soon as its page closed.
+- **A rejection that is not an `Error` is converted for `error()` and callbacks.** A rejected string was passed on although the type says `Error`. Objects such as `HttpErrorResponse` stay as they are, also in `spAsync`, and the promise still rejects with the original value.
+- **`getQueryState()` returns a copy**, so changing it no longer changes the cache.
+- **`spAsync` keeps the newest data.** `reset()` did not cancel the automatic first fetch, `mutate()` was overwritten by an older request, and a `null` result was never cached.
+- **Debounced writes are complete.** Several `update()` calls within one delay build on each other instead of the last one winning. A rejected one goes to `onError` instead of also throwing from the timer. On the server they apply at once. A direct write to the source of `enhance()` during the delay is recorded, and `undo()` at the first history entry cancels the waiting input.
+- **Debounced writes belong to their transaction.** They landed after it had ended, so they could not roll back. They now land when the block ends, and a rejected one fails the transaction.
+- **Collections roll back with a transaction**, including their history and storage.
+- **A rollback is complete.** It also restores `previousValue`, and a write that was rejected is no longer listed as modified.
+- **`onError` runs once per failure.** It ran up to three times.
+- **`Map`, `Set` and class instances are compared and copied correctly.** A changed `Map` or `Set` counted as unchanged, so `distinct()` skipped the write, `isDirty()` stayed false and `spComputed` did not update. Class instances lost their methods, and a value holding a function could not be used at all.
+- **`undo()`, `redo()`, `reset()` and updates from other tabs keep the state consistent.** `undo()` left `previousValue` behind. `reset()` still wrote after `destroy()`, lost the history when it failed, and left a restored signal dirty. An update from another tab was missing from history, so `undo()` and `redo()` jumped to wrong values. On an enhanced signal they now go back to the source's value at `build()`, as documented.
+- **`initialValue` is protected from edits in place.** Changing an object obtained from `value` also changed what `reset()` restored.
+- **A builder can be reused.** Adding a validator, a storage key or a transform to it changed the signals it had already built.
+- **`writable` no longer bypasses the signal.** Writes through it are validated, stored and recorded. The `writable` of an `spComputed` value throws `SRC_001`. For a signal enhanced from a writable source, it is still the source itself.
+- **Cross-tab updates continue after the last subscriber leaves** and another one arrives.
+- **A waiting debounced write is replaced only by a newer value from another tab.** A late notice about an older value, or a `sessionStorage` entry with the same key, used to cancel it.
+- **Subscribers are notified exactly once.** One added during an update received that value twice, and a destroyed piped signal kept its subscription.
+- **A source that refuses a write is respected.** When the `equal` function of an enhanced signal's source ignored a value, history and subscribers still recorded it.
+- **`createSimple` reports invalid options.** It swallowed them and returned a signal without validation or history. It now throws, or calls `onError` and applies the other options.
+- **Debug and monitor records are released with their signal**, and a disabled debug label stores no values.
+- **`spComputed` is current as soon as its source changes.** It waited for the next effect run. `subscribe()` works outside an injection context and no longer runs again for other signals read in the callback.
+- **Signals can be written in an `spEffect` callback and an `spComputed` subscriber on Angular 16 to 18.** The write threw `NG0600`.
+- **A debounced `spEffect` stops with its owner.** It still ran once after the owner was destroyed.
+- **Collections handle changed ids.** Changing an item's id broke lookups and allowed duplicates, and `updateMany` with one id twice kept only the last change.
+- **Collection history is independent of its items.** Editing an item in place, or an object nested in it, changed earlier history entries.
+- **`setValue` on a form group applies everything or nothing.** A rejected value left the group half updated. A debounced control now checks such a value at once, so `setValue` throws instead of marking the field invalid after the delay. Input typed into the control itself works as before.
+- **Groups that share a control agree on its touched and dirty state.**
+- **Types are more precise.** The documented `optimisticUpdate` example compiles, values of nested form groups are inferred, `pipe()` infers its result for up to four operators, and the id arguments of a collection use the type of its `idField` when the item type is inferred.
+- **`SpErrorCode` can be imported.** It was in the type definitions but not in the JavaScript, so code that used it passed the type check and then failed to bundle.
+- **`spCollection` accepts item types with optional fields**, such as `{ id: number; email?: string }`. They were rejected by the compiler.
+- **`spDebounceTime` settles on the latest value.** When the source changed and then returned to its original value within the window, the output kept the value in between.
+- **`spForm.number` keeps `initial` when `debounce` is set.** It started as `null`. Without `initial`, a debounced field still starts as `null`.
+- **`undefined` in a persisted signal no longer causes an error on every load.** The text `undefined` was stored, which is not valid JSON. The key is now removed and the next load starts from the initial value. The same applies to `spStorageManager.save()`.
+- **`.map()` keeps the error handlers of the builder.**
+- **`spForm.text` respects `maxLength: 0`.**
+- **`spValidators.string.pattern` gives the same answer every time.** With a `g` or `y` flag on the expression, it alternated between true and false.
+- **Errors about a `BigInt` or circular value show the original problem.** Formatting the message threw its own error.
+- **`asyncErrors` no longer notifies its readers on every write** when there is nothing to report.
+- **`spTake` stops reading its source** after the last value it takes.
+
+### Documentation
+
+- The API reference says that the `equals` function of a `QueryKey` is not used: entries are identified by the content of the key.
+- `SECURITY.md` lists 3.x as supported and describes `provideSignalPlus()` for server-side rendering.
+- The form group example in the API reference saved a password to `localStorage` through `persistKey`. The example no longer persists, and the reference says what `persistKey` stores and when not to use it.
+- The reference describes what `withHistory(n)`, `persist()` without a key, `map()`, a numeric `retryDelay`, `spForm.number`, `spFilter` and `spThrottleTime` do in the cases that surprised readers, and when async validators run.
+- Code examples in the type documentation that did not compile are corrected, and `undo()`, `redo()` and the storage manager no longer claim to throw.
 
 ## [3.1.1]
 

@@ -37,5 +37,8 @@ export interface ScopedTransactionContext extends TransactionContext {
   snapshots: Map<SignalPlus<any>, SignalTransactionSnapshot<any>>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   attemptedValues: Map<SignalPlus<any>, any>;
+  deferringPersistence: boolean;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  pendingPersistence: Map<SignalPlus<any>, () => void>;
   startTime: Date | null;
 }

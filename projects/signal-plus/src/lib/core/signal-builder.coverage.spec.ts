@@ -291,16 +291,18 @@ describe('SignalBuilder internal gap behavior', () => {
     expect(s.validate()).toBe(true);
   });
 
-  it('should fall back to reference comparison in hasChanged for circular values', () => {
+  it('should compare circular values in hasChanged', () => {
     interface Circular {
+      name: string;
       self?: Circular;
     }
-    const a: Circular = {};
+    const a: Circular = { name: 'a' };
     a.self = a;
-    const b: Circular = {};
+    const b: Circular = { name: 'b' };
     b.self = b;
 
     const s = new SignalBuilder<Circular>(a).build();
+    expect(s.hasChanged()).toBe(false);
     s.setValue(b);
     expect(s.hasChanged()).toBe(true);
   });

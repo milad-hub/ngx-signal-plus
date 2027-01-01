@@ -11,12 +11,10 @@ export interface FormGroupOptions {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type FormGroupConfig<T extends Record<string, any>> = {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  [K in keyof T]: SignalPlus<T[K]> | SignalFormGroup<any>;
+  [K in keyof T]: SignalPlus<T[K]> | SignalFormGroup<T[K]>;
 };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export interface SignalFormGroup<T extends Record<string, any>> {
+export interface SignalFormGroup<T> {
   value: Signal<T>;
   isValid: Signal<boolean>;
   isDirty: Signal<boolean>;

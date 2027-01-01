@@ -1,17 +1,34 @@
 import {
   computed,
   effect,
-  Signal,
+  EffectRef,
+  inject,
+  Injector,
   signal,
   untracked,
-  WritableSignal,
 } from '@angular/core';
+import { SpErrorCode } from '../models/errors.model';
 import { ReadonlySignalPlus } from '../models/signal-plus.model';
+import { spCreateError } from './errors';
+import { guardWritable } from './guarded-writable';
 import {
   isBrowser,
   safeLocalStorageGet,
   safeLocalStorageSet,
 } from './platform';
+import { isEqual } from './values';
+
+interface DerivedValue<T> {
+  value: T;
+}
+
+interface ComputedRecord<T> {
+  source: DerivedValue<T>;
+  value: T;
+  previous: T;
+  history: T[];
+  redo: T[];
+}
 
 /**
  * Options for configuring a computed signal.
@@ -47,7 +64,8 @@ export interface SpComputedOptions<T> {
  * fullName.value; // 'John Doe'
  * firstName.set('Jane');
  * fullName.value; // 'Jane Doe'
- * fullName.undo(); // 'John Doe'
+ * fullName.undo();
+ * fullName.value; // 'John Doe'
  * ```
  */
 export function spComputed<T>(
@@ -55,85 +73,105 @@ export function spComputed<T>(
   options: SpComputedOptions<T> = {},
 ): ReadonlySignalPlus<T> {
   const { persist, historySize = 10, validate, transform } = options;
+  const injector = inject(Injector);
 
-  const applyTransform = (value: T): T =>
-    transform ? transform(value) : value;
+  const source = computed<DerivedValue<T>>(
+    () => {
+      const value = fn();
+      return { value: transform ? transform(value) : value };
+    },
+    { equal: (a, b) => isEqual(a.value, b.value) },
+  );
+  const initialSource = untracked(source);
+  const storedInitialValue: T = initialSource.value;
+  const recorded = signal<ComputedRecord<T>>(
+    {
+      source: initialSource,
+      value: storedInitialValue,
+      previous: storedInitialValue,
+      history: [storedInitialValue],
+      redo: [],
+    },
+    { equal: Object.is },
+  );
+  const destroyed = signal(false);
 
-  const initialValue = applyTransform(fn());
-  const internalSignal: WritableSignal<T> = signal<T>(initialValue);
-  const historySignal: WritableSignal<T[]> = signal<T[]>([initialValue]);
-  const redoStackSignal: WritableSignal<T[]> = signal<T[]>([]);
-
-  let previousValue: T = initialValue;
-  const storedInitialValue: T = initialValue;
-
-  if (persist && isBrowser()) {
-    const stored = safeLocalStorageGet(persist);
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored);
-        internalSignal.set(parsed);
-        previousValue = parsed;
-      } catch {
-        // Ignore parsing errors
+  const current = computed<ComputedRecord<T>>(
+    () => {
+      const record = recorded();
+      if (destroyed()) {
+        return record;
       }
+      const live = source();
+      if (record.source === live) {
+        return record;
+      }
+      if (isEqual(record.value, live.value)) {
+        return { ...record, source: live };
+      }
+      return {
+        source: live,
+        value: live.value,
+        previous: record.value,
+        history: [...record.history, live.value].slice(
+          -Math.max(historySize, 1),
+        ),
+        redo: [],
+      };
+    },
+    { equal: Object.is },
+  );
+  const valueSignal = computed(() => current().value, { equal: Object.is });
+
+  let persisted =
+    (persist && isBrowser() && safeLocalStorageGet(persist)) ||
+    JSON.stringify(storedInitialValue);
+
+  const save = (record: ComputedRecord<T>): void => {
+    recorded.set(record);
+    if (!persist || !isBrowser()) {
+      return;
     }
-  }
-
-  effect(() => {
-    const newValue = applyTransform(fn());
-
-    untracked(() => {
-      const currentValue = internalSignal();
-
-      if (JSON.stringify(currentValue) !== JSON.stringify(newValue)) {
-        previousValue = currentValue;
-        internalSignal.set(newValue);
-
-        const currentHistory = historySignal();
-        const newHistory = [...currentHistory, newValue].slice(-historySize);
-        historySignal.set(newHistory);
-        redoStackSignal.set([]);
-
-        if (persist && isBrowser()) {
-          safeLocalStorageSet(persist, JSON.stringify(newValue));
-        }
-      }
-    });
-  });
-
-  const undo = (): void => {
-    const currentHistory = historySignal();
-    if (currentHistory.length <= 1) return;
-
-    const newHistory = currentHistory.slice(0, -1);
-    const previousVal = newHistory[newHistory.length - 1];
-    const currentVal = internalSignal();
-
-    redoStackSignal.update((stack) => [...stack, currentVal]);
-    historySignal.set(newHistory);
-    previousValue = internalSignal();
-    internalSignal.set(previousVal);
-
-    if (persist && isBrowser()) {
-      safeLocalStorageSet(persist, JSON.stringify(previousVal));
+    const serialized = JSON.stringify(record.value);
+    if (serialized !== persisted) {
+      persisted = serialized;
+      safeLocalStorageSet(persist, serialized);
     }
   };
 
+  const effects = new Set<EffectRef>([
+    effect(() => {
+      const record = current();
+      untracked(() => save(record));
+    }),
+  ]);
+
+  const undo = (): void => {
+    const record = untracked(current);
+    if (record.history.length <= 1) return;
+
+    const history = record.history.slice(0, -1);
+    save({
+      source: record.source,
+      value: history[history.length - 1],
+      previous: record.value,
+      history,
+      redo: [...record.redo, record.value],
+    });
+  };
+
   const redo = (): void => {
-    const redoStack = redoStackSignal();
-    if (redoStack.length === 0) return;
+    const record = untracked(current);
+    if (record.redo.length === 0) return;
 
-    const valueToRedo = redoStack[redoStack.length - 1];
-    redoStackSignal.update((stack) => stack.slice(0, -1));
-
-    previousValue = internalSignal();
-    internalSignal.set(valueToRedo);
-    historySignal.update((h) => [...h, valueToRedo]);
-
-    if (persist && isBrowser()) {
-      safeLocalStorageSet(persist, JSON.stringify(valueToRedo));
-    }
+    const value = record.redo[record.redo.length - 1];
+    save({
+      source: record.source,
+      value,
+      previous: record.value,
+      history: [...record.history, value],
+      redo: record.redo.slice(0, -1),
+    });
   };
 
   const getValidationErrors = (value: T): string[] => {
@@ -149,53 +187,58 @@ export function spComputed<T>(
     return typeof result === 'string' ? [result] : ['Validation failed'];
   };
 
-  const isValidSignal: Signal<boolean> = computed(() => {
-    return getValidationErrors(internalSignal()).length === 0;
-  });
-
-  const isDirtySignal: Signal<boolean> = computed(() => {
-    return (
-      JSON.stringify(internalSignal()) !== JSON.stringify(storedInitialValue)
-    );
-  });
-
-  const hasChangedSignal: Signal<boolean> = computed(() => {
-    return JSON.stringify(internalSignal()) !== JSON.stringify(previousValue);
-  });
+  const errors = computed(() => getValidationErrors(valueSignal()));
+  const rejectWrite = (): never => {
+    throw spCreateError(SpErrorCode.SRC_001, {
+      currentValue: untracked(valueSignal),
+    });
+  };
 
   return {
     get value() {
-      return internalSignal();
+      return valueSignal();
     },
     get previousValue() {
-      return previousValue;
+      return untracked(current).previous;
     },
     get initialValue() {
       return storedInitialValue;
     },
-    signal: computed(() => internalSignal()),
-    writable: internalSignal,
-    validate: () => {
-      return getValidationErrors(internalSignal()).length === 0;
-    },
-    isValid: isValidSignal,
-    errors: computed(() => getValidationErrors(internalSignal())),
+    signal: valueSignal,
+    writable: guardWritable(valueSignal, rejectWrite),
+    validate: () => errors().length === 0,
+    isValid: computed(() => errors().length === 0),
+    errors,
     isValidating: computed(() => false),
     asyncErrors: computed(() => []),
-    isDirty: isDirtySignal,
-    hasChanged: hasChangedSignal,
-    history: computed(() => historySignal()),
+    isDirty: computed(() => !isEqual(valueSignal(), storedInitialValue)),
+    hasChanged: computed(() => !isEqual(valueSignal(), current().previous)),
+    history: computed(() => current().history),
     undo,
     redo,
     subscribe: (callback: (value: T) => void) => {
-      const effectRef = effect(() => {
-        callback(internalSignal());
-      });
-      return () => effectRef.destroy();
+      if (untracked(destroyed)) {
+        return () => undefined;
+      }
+      const effectRef = effect(
+        () => {
+          const value = valueSignal();
+          untracked(() => callback(value));
+        },
+        { injector },
+      );
+      effects.add(effectRef);
+      return () => {
+        effects.delete(effectRef);
+        effectRef.destroy();
+      };
     },
     destroy: () => {
-      historySignal.set([]);
-      redoStackSignal.set([]);
+      const record = untracked(current);
+      destroyed.set(true);
+      recorded.set({ ...record, history: [], redo: [] });
+      effects.forEach((effectRef) => effectRef.destroy());
+      effects.clear();
     },
   };
 }

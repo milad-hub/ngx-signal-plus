@@ -1,7 +1,16 @@
 import { computed, DestroyRef, inject, signal, untracked } from '@angular/core';
 import { MutationResult } from './interfaces';
 import { getGlobalQueryClient } from './global-query-client';
+import { runCallback } from '../utils/run-callback';
+import { toError } from '../utils/values';
+import { OptimisticUpdate } from './query-cache';
+import { isSameValue } from './query-key';
 import { MutationOptions, MutationState } from './query-types';
+
+interface MutationCall<TData, TVariables> {
+  variables: TVariables;
+  promise?: Promise<TData>;
+}
 
 /**
  * Creates a mutation for server-side data updates.
@@ -43,116 +52,42 @@ export function spMutation<TData = unknown, TVariables = unknown>(
   const variablesSignal = signal<TVariables | undefined>(undefined);
   let isDestroyed = false;
 
-  let currentMutation: Promise<TData> | null = null;
+  let latestCall: MutationCall<TData, TVariables> | null = null;
 
-  const updateState = (state: Partial<MutationState<TData>>): void => {
+  const updateState = (
+    call: MutationCall<TData, TVariables>,
+    state: Partial<MutationState<TData>>,
+  ): void => {
+    if (call !== latestCall) {
+      return;
+    }
     untracked(() => {
-      if (state.data !== undefined) dataSignal.set(state.data);
+      if ('data' in state) dataSignal.set(state.data);
       if (state.error !== undefined) errorSignal.set(state.error);
       if (state.isLoading !== undefined) isLoadingSignal.set(state.isLoading);
       if (state.isSuccess !== undefined) isSuccessSignal.set(state.isSuccess);
       if (state.isError !== undefined) isErrorSignal.set(state.isError);
       if (state.isIdle !== undefined) isIdleSignal.set(state.isIdle);
-      if (state.variables !== undefined && state.variables !== null) {
+      if ('variables' in state) {
         variablesSignal.set(state.variables as TVariables);
       }
     });
   };
 
-  const executeMutation = async (variables: TVariables): Promise<TData> => {
-    if (isDestroyed) {
-      throw new Error('Mutation was destroyed');
-    }
-
-    updateState({
-      isLoading: true,
-      isSuccess: false,
-      isError: false,
-      isIdle: false,
-      variables,
-      error: null,
-    });
-
+  const sendRequest = async (variables: TVariables): Promise<TData> => {
     const { retry = 0, retryDelay = 10 } = options;
-    let attempt = 0;
-    let lastError: Error | null = null;
 
-    let optimisticPreviousData: unknown;
-    const optimistic = options.optimisticUpdate;
-
-    if (optimistic) {
-      optimisticPreviousData = queryClient.getQueryData(optimistic.queryKey);
-      queryClient.setQueryData(optimistic.queryKey, (oldValue) =>
-        optimistic.updater(oldValue, variables),
-      );
-    }
-
-    if (options.onMutate) {
-      await options.onMutate(variables);
-    }
-
-    for (;;) {
+    for (let attempt = 1; ; attempt++) {
       try {
-        const result = await options.mutationFn(variables);
-
-        updateState({
-          data: result,
-          isLoading: false,
-          isSuccess: true,
-          isError: false,
-          isIdle: false,
-        });
-
-        if (options.onSuccess) {
-          options.onSuccess(result, variables);
-        }
-
-        if (options.onSettled) {
-          options.onSettled(result, null, variables);
-        }
-
-        if (optimistic?.invalidateOnSettled) {
-          queryClient.invalidateQueries(optimistic.queryKey);
-        }
-
-        return result;
+        return await options.mutationFn(variables);
       } catch (error) {
-        lastError = error as Error;
-        attempt++;
-
         const shouldRetry =
           typeof retry === 'function'
-            ? retry(attempt, lastError)
+            ? retry(attempt, toError(error))
             : attempt <= retry;
 
         if (!shouldRetry) {
-          if (optimistic && optimistic.rollbackOnError !== false) {
-            queryClient.setQueryData(
-              optimistic.queryKey,
-              optimisticPreviousData as never,
-            );
-          }
-          updateState({
-            error: lastError,
-            isLoading: false,
-            isSuccess: false,
-            isError: true,
-            isIdle: false,
-          });
-
-          if (options.onError) {
-            options.onError(lastError, variables);
-          }
-
-          if (options.onSettled) {
-            options.onSettled(undefined, lastError, variables);
-          }
-
-          if (optimistic?.invalidateOnSettled) {
-            queryClient.invalidateQueries(optimistic.queryKey);
-          }
-
-          throw lastError;
+          throw error;
         }
 
         const delay =
@@ -164,19 +99,115 @@ export function spMutation<TData = unknown, TVariables = unknown>(
     }
   };
 
-  const mutate = (variables: TVariables): Promise<TData> => {
-    if (currentMutation) {
-      return currentMutation;
+  const executeMutation = async (
+    call: MutationCall<TData, TVariables>,
+  ): Promise<TData> => {
+    if (isDestroyed) {
+      throw new Error('Mutation was destroyed');
     }
-    const promise = executeMutation(variables).finally(() => {
-      currentMutation = null;
+
+    const { variables } = call;
+    const { optimisticUpdate: optimistic } = options;
+    let optimisticUpdate: OptimisticUpdate | undefined;
+
+    const settle = (
+      shouldRefetch: boolean | undefined,
+      runCallbacks: () => void,
+    ): void => {
+      const getFetchCount = () =>
+        optimistic &&
+        queryClient.getQueryState(optimistic.queryKey)?.fetchCount;
+      const fetchCount = getFetchCount();
+      runCallbacks();
+      if (
+        optimistic &&
+        (shouldRefetch || optimistic.invalidateOnSettled) &&
+        getFetchCount() === fetchCount
+      ) {
+        queryClient.invalidateQueries(optimistic.queryKey);
+      }
+    };
+
+    updateState(call, {
+      isLoading: true,
+      isSuccess: false,
+      isError: false,
+      isIdle: false,
+      variables,
+      error: null,
     });
-    currentMutation = promise;
-    return promise;
+
+    let result: TData;
+    try {
+      if (optimistic) {
+        optimisticUpdate = queryClient._applyOptimisticUpdate(
+          optimistic.queryKey,
+          (oldValue) => optimistic.updater(oldValue, variables),
+        );
+      }
+
+      if (options.onMutate) {
+        await options.onMutate(variables);
+      }
+
+      result = await sendRequest(variables);
+    } catch (reason) {
+      const error = toError(reason);
+      const shouldRefetch =
+        optimistic?.rollbackOnError === false
+          ? optimisticUpdate?.commit()
+          : optimisticUpdate?.rollback();
+
+      updateState(call, {
+        error,
+        isLoading: false,
+        isSuccess: false,
+        isError: true,
+        isIdle: false,
+      });
+      settle(shouldRefetch, () => {
+        runCallback('onError', () => options.onError?.(error, variables));
+        runCallback('onSettled', () =>
+          options.onSettled?.(undefined, error, variables),
+        );
+      });
+      throw reason;
+    }
+
+    const shouldRefetch = optimisticUpdate?.commit();
+    updateState(call, {
+      data: result,
+      isLoading: false,
+      isSuccess: true,
+      isError: false,
+      isIdle: false,
+    });
+    settle(shouldRefetch, () => {
+      runCallback('onSuccess', () => options.onSuccess?.(result, variables));
+      runCallback('onSettled', () =>
+        options.onSettled?.(result, null, variables),
+      );
+    });
+    return result;
+  };
+
+  const mutate = (variables: TVariables): Promise<TData> => {
+    if (latestCall?.promise && isSameValue(latestCall.variables, variables)) {
+      return latestCall.promise;
+    }
+
+    const call: MutationCall<TData, TVariables> = { variables };
+    latestCall = call;
+    call.promise = executeMutation(call).finally(() => {
+      if (latestCall === call) {
+        latestCall = null;
+      }
+    });
+    return call.promise;
   };
 
   const reset = (): void => {
-    currentMutation = null;
+    latestCall = null;
     untracked(() => {
       dataSignal.set(undefined as unknown as TData);
       errorSignal.set(null);
@@ -191,7 +222,7 @@ export function spMutation<TData = unknown, TVariables = unknown>(
   if (destroyRef) {
     destroyRef.onDestroy(() => {
       isDestroyed = true;
-      currentMutation = null;
+      latestCall = null;
     });
   }
 

@@ -49,7 +49,7 @@ describe('spFormGroup nested group behavior', () => {
     });
     const parent = spFormGroup({ profile: child });
 
-    expect(parent.errors()['profile']).toEqual(['Invalid']);
+    expect(parent.errors()['profile']).toEqual(['Validation failed']);
     expect(parent.isValid()).toBe(false);
   });
 

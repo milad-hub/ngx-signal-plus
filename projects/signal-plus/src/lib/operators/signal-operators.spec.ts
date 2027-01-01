@@ -172,6 +172,26 @@ describe('Signal Operators', () => {
       });
     }));
 
+    it('should keep the original value when the source returns to it within the window', fakeAsync(() => {
+      runTest(() => {
+        const source: WritableSignal<string> = signal('a');
+        const debounced: Signal<string> = debounceTime<string>(500)(source);
+        TestBed.flushEffects();
+        source.set('b');
+        TestBed.flushEffects();
+        tick(250);
+        source.set('a');
+        TestBed.flushEffects();
+        tick(1000);
+        expect(debounced()).toBe('a');
+
+        source.set('c');
+        TestBed.flushEffects();
+        tick(500);
+        expect(debounced()).toBe('c');
+      });
+    }));
+
     it('should properly type timeoutId as ReturnType<typeof setTimeout> | null', fakeAsync(() => {
       runTest(() => {
         const source: WritableSignal<number> = signal(0);
@@ -458,7 +478,7 @@ describe('Signal Operators', () => {
       });
     }));
 
-    it('should cancel previous timeout on rapid changes', fakeAsync(() => {
+    it('should emit every rapid change one delay later', fakeAsync(() => {
       runTest(() => {
         const source: WritableSignal<number> = signal(0);
         const delayed: Signal<unknown> = delay(100)(source);
@@ -467,8 +487,10 @@ describe('Signal Operators', () => {
         source.set(2);
         tick(50);
         source.set(3);
-        expect(delayed()).toBe(0);
-        tick(100);
+        expect(delayed()).toBe(1);
+        tick(50);
+        expect(delayed()).toBe(2);
+        tick(50);
         expect(delayed()).toBe(3);
       });
     }));

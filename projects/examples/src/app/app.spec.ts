@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { spBatch } from 'signal-plus';
 import { App } from './app';
 
 describe('examples application logic', () => {
@@ -8,6 +9,29 @@ describe('examples application logic', () => {
     const app = createApp();
 
     expect(() => app.counter.setValue(-1)).toThrow();
+  });
+
+  it('stays at zero when the counter is decreased further', () => {
+    const app = createApp();
+    app.counter.setValue(0);
+
+    app.changeCounter(-1);
+
+    expect(app.counter.value).toBe(0);
+  });
+
+  it('shows rejected form edits as invalid', () => {
+    const app = createApp();
+
+    app.setUsername('ada');
+    app.setContactEmail('ada@example.com');
+    expect(app.isUsernameValid()).toBe(true);
+    expect(app.isContactEmailValid()).toBe(true);
+
+    app.setUsername('a');
+    app.setContactEmail('ada@');
+    expect(app.isUsernameValid()).toBe(false);
+    expect(app.isContactEmailValid()).toBe(false);
   });
 
   it('updates todo collections', () => {
@@ -44,16 +68,20 @@ describe('examples application logic', () => {
     expect(createApp().featureToggle.value).toBe(true);
   });
 
-  it('notifies cart subscribers once per batched add', () => {
+  it('notifies cart subscribers once for a batch of adds', () => {
     const app = createApp();
+    const count = app.cartCount();
     const seen: number[] = [];
     app.cart.subscribe((items) => seen.push(items.length));
     seen.length = 0;
 
-    app.addCartItem();
+    spBatch(() => {
+      app.addCartItem();
+      app.addCartItem();
+    });
 
-    expect(seen.length).toBe(1);
-    expect(app.cartCount()).toBeGreaterThan(0);
+    expect(seen).toEqual([count + 2]);
+    expect(app.cartCount()).toBe(count + 2);
   });
 
   it('restores every field when a profile transaction fails', () => {

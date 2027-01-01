@@ -10,17 +10,17 @@
  *
  * @example Basic Usage with Presets
  * ```typescript
- * const counter = signalPlus.presets.counter(0);
- * const toggle = signalPlus.presets.toggle(false);
+ * const counter = spPresets.counter({ initial: 0 }).build();
+ * const toggle = spPresets.toggle(false).build();
  * ```
  *
  * @example Form Input with Validation
  * ```typescript
- * const name = signalPlus.presets.formInput({
+ * const name = spPresets.formInput({
  *   initial: '',
  *   key: 'user-name',
  *   validator: signalPlus.validators.string.notEmpty
- * });
+ * }).build();
  * ```
  *
  * @example Advanced Configuration
@@ -81,7 +81,7 @@ export class SignalPlusService implements OnDestroy {
    * @param initialValue The initial value of the signal
    * @param options Configuration options for the signal
    * @returns A SignalPlus instance with the specified configuration
-   * @throws {Error} If validation fails and no error handler is provided
+   * @throws {Error} If an option is invalid and no error handler is provided
    *
    * @example
    * ```typescript
@@ -96,39 +96,43 @@ export class SignalPlusService implements OnDestroy {
     initialValue: T,
     options?: SimpleSignalOptions<T>,
   ): SignalPlus<T> {
-    try {
-      const builder: SignalBuilder<T> = this.create(initialValue);
-
-      if (options?.key) {
-        builder.persist(options.key);
+    const reject = (error: Error): void => {
+      if (!options?.onError) {
+        throw error;
       }
+      options.onError(error);
+    };
 
-      if (options?.validator) {
-        builder.validate(options.validator);
-      }
+    if (initialValue === undefined) {
+      reject(new Error('Initial value cannot be undefined'));
+    }
+    const builder = new SignalBuilder<T>(initialValue);
 
-      if (options?.debounce) {
-        if (options.debounce < 0) {
-          throw new Error('Debounce time must be positive');
-        }
+    if (options?.key) {
+      builder.persist(options.key);
+    }
+
+    if (options?.validator) {
+      builder.validate(options.validator);
+    }
+
+    if (options?.debounce !== undefined) {
+      if (options.debounce < 0) {
+        reject(new Error('Debounce time must be positive'));
+      } else {
         builder.debounce(options.debounce);
       }
-
-      if (options?.history) {
-        builder.withHistory();
-      }
-
-      if (options?.onError) {
-        builder.onError(options.onError);
-      }
-
-      return builder.build();
-    } catch (error) {
-      if (options?.onError) {
-        options.onError(error as Error);
-      }
-      return SignalBuilder.mock({ initialValue });
     }
+
+    if (options?.history) {
+      builder.withHistory();
+    }
+
+    if (options?.onError) {
+      builder.onError(options.onError);
+    }
+
+    return builder.build();
   }
 
   /**
@@ -167,7 +171,7 @@ export class SignalPlusService implements OnDestroy {
    */
   static counter(config?: CounterConfig) {
     return SignalPlusService.create(config?.initial ?? 0)
-      .validate((x) => x >= (config?.min ?? 0))
+      .validate((x) => x >= (config?.min ?? -Infinity))
       .validate((x) => x <= (config?.max ?? Infinity))
       .withHistory();
   }

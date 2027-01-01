@@ -15,11 +15,8 @@
  * import { spValidators } from 'ngx-signal-plus';
  *
  * const username = spForm.text('', {
- *   validators: [
- *     spValidators.async.unique(
- *       async (value) => checkUsernameAPI(value),
- *       { debounce: 500 }
- *     )
+ *   asyncValidators: [
+ *     spValidators.async.unique((value: string) => checkUsernameAPI(value))
  *   ]
  * });
  * ```

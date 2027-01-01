@@ -18,7 +18,7 @@ export {
   spSignalBuilder,
   spSignalPlusService,
 } from './lib/core';
-export type { SignalPlusScopeOptions } from './lib/core';
+export type { PendingTaskRegistry, SignalPlusScopeOptions } from './lib/core';
 
 // Models and Types
 export type {
@@ -124,11 +124,8 @@ export {
   spCreateError,
   formatSpError,
 } from './lib/utils/errors';
-export type {
-  SpErrorCode,
-  SpErrorContext,
-  SpErrorInfo,
-} from './lib/models/errors.model';
+export { SpErrorCode } from './lib/models/errors.model';
+export type { SpErrorContext, SpErrorInfo } from './lib/models/errors.model';
 // Form Groups
 export type {
   FormGroupConfig,

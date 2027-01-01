@@ -50,7 +50,7 @@ export interface QueryOptions<T = unknown> {
   /** Number of retry attempts or function returning whether to retry. Default: 0 */
   retry?: number | ((failureCount: number, error: Error) => boolean);
 
-  /** Delay in ms between retries or function returning delay. Default: exponential backoff */
+  /** Delay in ms before the first retry, doubled for each later one, or a function returning each delay. Default: 10 */
   retryDelay?: number | ((retryAttempt: number) => number);
 
   /** Whether the query should run. Can be a boolean or reactive Signal. Default: true */
@@ -109,7 +109,7 @@ export interface InfiniteQueryOptions<TData = unknown, TPageParam = unknown> {
   getNextPageParam: (
     lastPage: TData,
     allPages: TData[],
-  ) => TPageParam | undefined;
+  ) => TPageParam | null | undefined;
   enabled?: boolean | Signal<boolean>;
 }
 
@@ -118,10 +118,7 @@ export interface OptimisticMutationOptions<
   TQueryData = unknown,
 > {
   queryKey: string[];
-  updater: (
-    current: TQueryData | undefined,
-    variables: TVariables,
-  ) => TQueryData;
+  updater(current: TQueryData | undefined, variables: TVariables): TQueryData;
   rollbackOnError?: boolean;
   invalidateOnSettled?: boolean;
 }
@@ -152,7 +149,7 @@ export interface MutationOptions<TData = unknown, TVariables = unknown> {
   /** Number of retry attempts or function returning whether to retry. Default: 0 */
   retry?: number | ((failureCount: number, error: Error) => boolean);
 
-  /** Delay in ms between retries or function returning delay. Default: exponential backoff */
+  /** Delay in ms before the first retry, doubled for each later one, or a function returning each delay. Default: 10 */
   retryDelay?: number | ((retryAttempt: number) => number);
 }
 

@@ -1,4 +1,5 @@
-import { Query, QueryCache } from './query-cache';
+import type { PendingTaskRegistry } from '../core/scope';
+import { OptimisticUpdate, Query, QueryCache } from './query-cache';
 import { QueryOptions, QueryState } from './query-types';
 
 /**
@@ -20,6 +21,7 @@ import { QueryOptions, QueryState } from './query-types';
 export class QueryClient {
   private queryCache: QueryCache;
   private mutationCache = new Map<string, unknown>();
+  private disposed = false;
   private defaultOptions: Partial<QueryOptions> = {
     staleTime: 0,
     cacheTime: 5 * 60 * 1000,
@@ -71,17 +73,34 @@ export class QueryClient {
     updater: T | ((old: T | undefined) => T),
     markStale = false,
   ): void {
+    this.getOrSeedQuery<T>(queryKey).setOptimisticData(updater, markStale);
+  }
+
+  _applyOptimisticUpdate<T>(
+    queryKey: string[],
+    update: (old: T | undefined) => T,
+  ): OptimisticUpdate {
+    const query = this.getOrSeedQuery<T>(queryKey);
+    const { commit, rollback } = query._applyOptimisticUpdate(update);
+    const isReplaced = () => this.queryCache.get<T>(queryKey) !== query;
+    return {
+      commit: () => commit() || isReplaced(),
+      rollback: () => rollback() || isReplaced(),
+    };
+  }
+
+  private getOrSeedQuery<T>(queryKey: string[]): Query<T> {
     let query = this.queryCache.get<T>(queryKey);
     if (!query) {
-      const mergedOptions: QueryOptions<T> = {
+      query = new Query<T>(queryKey, {
         ...(this.defaultOptions as Partial<QueryOptions<T>>),
         queryKey,
-        queryFn: async () => updater as T,
-      };
-      query = new Query<T>(queryKey, mergedOptions);
+        queryFn: undefined,
+        initialData: undefined,
+      });
       this.queryCache.set(queryKey, query);
     }
-    query.setOptimisticData(updater, markStale);
+    return query;
   }
 
   /**
@@ -108,17 +127,17 @@ export class QueryClient {
     if (queryKey) {
       const query = this.queryCache.get(queryKey);
       if (query) {
-        promises.push(query.refetch());
+        promises.push(query.fetch());
       }
     } else {
       const queries = this.queryCache.getAll();
       queries.forEach((q) => {
         if (q.hasEnabledObservers()) {
-          promises.push(q.refetch());
+          promises.push(q.fetch());
         }
       });
     }
-    return Promise.all(promises).then(() => undefined);
+    return this._whenSettled(Promise.all(promises));
   }
 
   resetQueries(): void {
@@ -151,22 +170,31 @@ export class QueryClient {
    * @returns Promise with the data
    */
   fetchQuery<T>(queryKey: string[], options: QueryOptions<T>): Promise<T> {
+    return this.ensureQuery(queryKey, options).fetch();
+  }
+
+  private ensureQuery<T>(
+    queryKey: string[],
+    options: QueryOptions<T>,
+  ): Query<T> {
     const mergedOptions: QueryOptions<T> = {
       ...(this.defaultOptions as Partial<QueryOptions<T>>),
       ...options,
     };
     let query = this.queryCache.get<T>(queryKey);
 
-    if (!query) {
+    if (query) {
+      query._adoptOptions(mergedOptions);
+    } else {
       query = new Query<T>(queryKey, mergedOptions);
       this.queryCache.set(queryKey, query);
     }
 
-    return query.fetch();
+    return query;
   }
 
   /**
-   * Prefetches a query and caches it.
+   * Prefetches a query and caches it, unless the cached data is still fresh.
    *
    * @template T - Data type
    * @param queryKey - Query identifier
@@ -177,7 +205,10 @@ export class QueryClient {
     queryKey: string[],
     options: QueryOptions<T>,
   ): Promise<void> {
-    return this.fetchQuery(queryKey, options).then(() => undefined);
+    const query = this.ensureQuery(queryKey, options);
+    return query.getState().isStale
+      ? this._whenSettled(query.fetch())
+      : Promise.resolve();
   }
 
   cancelQueries(queryKey?: string[]): void {
@@ -215,5 +246,26 @@ export class QueryClient {
 
   getStats() {
     return this.queryCache.getStats();
+  }
+
+  _whenSettled(work: Promise<unknown>): Promise<void> {
+    return work.then(
+      () => undefined,
+      (error) => {
+        if (!this.disposed) {
+          throw error;
+        }
+      },
+    );
+  }
+
+  _trackPendingTasks(pendingTasks: PendingTaskRegistry | null): void {
+    this.queryCache._trackPendingTasks(pendingTasks);
+  }
+
+  _dispose(): void {
+    this.disposed = true;
+    this.queryCache._dispose();
+    this.mutationCache.clear();
   }
 }

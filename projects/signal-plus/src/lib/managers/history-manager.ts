@@ -34,7 +34,7 @@ import { SignalHistory } from '../models/signal-plus.model';
  */
 export class HistoryManager<T> {
   /** Maximum number of history entries to maintain. Prevents unbounded memory growth */
-  private readonly maxHistory = 50;
+  private readonly maxHistory: number;
 
   /**
    * Internal history state tracking past, present, and future values.
@@ -57,7 +57,8 @@ export class HistoryManager<T> {
    * manager.undo();   // History: [0] -> 1 [2]
    * ```
    */
-  constructor(initialValue: T) {
+  constructor(initialValue: T, maxHistory = 50) {
+    this.maxHistory = maxHistory;
     this.history = {
       past: [],
       present: initialValue,
@@ -171,5 +172,14 @@ export class HistoryManager<T> {
    */
   get canRedo(): boolean {
     return this.history.future.length > 0;
+  }
+
+  save(): SignalHistory<T> {
+    const { past, present, future } = this.history;
+    return { past: [...past], present, future: [...future] };
+  }
+
+  restore(saved: SignalHistory<T>): void {
+    this.history = saved;
   }
 }

@@ -1,4 +1,10 @@
-import { Signal, computed, effect, signal } from '@angular/core';
+import {
+  CreateEffectOptions,
+  Signal,
+  computed,
+  effect,
+  signal,
+} from '@angular/core';
 import {
   SpEffectController,
   SpEffectOptions,
@@ -12,6 +18,13 @@ export function spEffect(
   const paused = signal(false);
   let timeoutId: number | undefined | null = null;
 
+  const cancelPendingRun = (): void => {
+    if (timeoutId !== null) {
+      safeClearTimeout(timeoutId);
+      timeoutId = null;
+    }
+  };
+
   const runCallback = (): void => {
     if (paused()) {
       return;
@@ -23,10 +36,6 @@ export function spEffect(
 
     const debounce = options.debounce ?? 0;
     if (debounce > 0) {
-      if (timeoutId !== null) {
-        safeClearTimeout(timeoutId);
-      }
-
       timeoutId = safeSetTimeout(() => {
         timeoutId = null;
         if (options.condition && !options.condition()) {
@@ -40,26 +49,24 @@ export function spEffect(
     callback();
   };
 
-  const effectRef = effect(() => {
-    runCallback();
-  });
+  const effectRef = effect(
+    (onCleanup) => {
+      onCleanup(cancelPendingRun);
+      runCallback();
+    },
+    { allowSignalWrites: true } as CreateEffectOptions,
+  );
 
   return {
     pause: () => {
       paused.set(true);
-      if (timeoutId !== null) {
-        safeClearTimeout(timeoutId);
-        timeoutId = null;
-      }
+      cancelPendingRun();
     },
     resume: () => {
       paused.set(false);
     },
     destroy: () => {
-      if (timeoutId !== null) {
-        safeClearTimeout(timeoutId);
-        timeoutId = null;
-      }
+      cancelPendingRun();
       effectRef.destroy();
     },
     isPaused: computed(() => paused()) as Signal<boolean>,

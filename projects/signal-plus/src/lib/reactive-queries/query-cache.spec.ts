@@ -1,6 +1,13 @@
-import { fakeAsync, flushMicrotasks, tick } from '@angular/core/testing';
+import { fakeAsync, flush, flushMicrotasks, tick } from '@angular/core/testing';
+import { _setServerModeForTesting } from '../utils/platform';
+import {
+  getGlobalQueryClient,
+  setGlobalQueryClient,
+} from './global-query-client';
 import { Query, QueryCache } from './query-cache';
+import { QueryClient } from './query-client';
 import { QueryObserver, QueryOptions } from './query-types';
+import { spQuery } from './sp-query';
 
 describe('QueryCache', () => {
   let queryCache: QueryCache;
@@ -448,5 +455,125 @@ describe('Query - SSR Safety', () => {
     query.subscribe(observer);
     expect(() => query.destroy()).not.toThrow();
     expect(() => query.destroy()).not.toThrow();
+  });
+
+  describe('timers on the server', () => {
+    const wait = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    beforeEach(() => {
+      _setServerModeForTesting(true);
+      setGlobalQueryClient(new QueryClient());
+    });
+
+    afterEach(() => _setServerModeForTesting(false));
+
+    it('should not hold a zone that waits for pending timers', fakeAsync(() => {
+      const query = spQuery({
+        queryKey: ['ssr'],
+        queryFn: async () => 'value',
+        staleTime: 5000,
+        cacheTime: 5000,
+      });
+      flushMicrotasks();
+      expect(query.data()).toBe('value');
+      query.destroy();
+      expect(flush()).toBe(0);
+    }));
+
+    it('should tell observers when staleTime has passed', async () => {
+      const query = spQuery({
+        queryKey: ['ssr-stale'],
+        queryFn: async () => 'value',
+        staleTime: 30,
+      });
+      await wait(5);
+      expect(query.isStale()).toBe(false);
+      await wait(60);
+      expect(query.isStale()).toBe(true);
+      query.destroy();
+    });
+
+    it('should not reuse an expired query for the same key', async () => {
+      const create = (value: string) =>
+        spQuery({
+          queryKey: ['ssr-expired'],
+          queryFn: async () => value,
+          staleTime: 60000,
+          cacheTime: 0,
+        });
+      const first = create('first');
+      await wait(5);
+      first.destroy();
+      await wait(20);
+
+      const second = create('second');
+      await wait(5);
+      expect(second.data()).toBe('second');
+      second.destroy();
+    });
+
+    it('should evict a disabled query after it is unsubscribed', async () => {
+      const query = spQuery({
+        queryKey: ['ssr-disabled'],
+        queryFn: async () => 'value',
+        enabled: false,
+        cacheTime: 0,
+      });
+      expect(getGlobalQueryClient().getStats().totalQueries).toBe(1);
+      query.destroy();
+      await wait(20);
+      expect(getGlobalQueryClient().getStats().totalQueries).toBe(0);
+    });
+  });
+
+  describe('durations longer than a timer can hold', () => {
+    let queryCache: QueryCache;
+
+    beforeEach(() => {
+      queryCache = new QueryCache();
+    });
+
+    const wait = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    [Infinity, 30 * 24 * 60 * 60 * 1000].forEach((duration) => {
+      it(`should keep data fresh and cached for ${duration} ms`, async () => {
+        const options: QueryOptions<string> = {
+          queryKey: ['long'],
+          queryFn: async () => 'value',
+          staleTime: duration,
+          cacheTime: duration,
+        };
+        const query = new Query<string>(['long'], options);
+        queryCache.set(['long'], query);
+        const unsubscribe = query.subscribe({
+          options,
+          onStateUpdate: () => undefined,
+        });
+        await wait(20);
+        expect(query.getState().isStale).toBe(false);
+
+        unsubscribe();
+        await wait(20);
+        expect(queryCache.get(['long'])).toBe(query);
+        query.destroy();
+      });
+    });
+
+    it('should not poll when refetchInterval is Infinity', async () => {
+      const queryFn = jasmine.createSpy('queryFn').and.resolveTo('value');
+      const options: QueryOptions<string> = {
+        queryKey: ['poll'],
+        queryFn,
+        refetchInterval: Infinity,
+        refetchIntervalInBackground: true,
+      };
+      const query = new Query<string>(['poll'], options);
+      query.subscribe({ options, onStateUpdate: () => undefined });
+      await wait(40);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      query.destroy();
+    });
   });
 });

@@ -1,6 +1,8 @@
 import { computed, signal } from '@angular/core';
 import { AsyncStateOptions, SignalAsync } from '../models/async-state.model';
 import { isBrowser } from './platform';
+import { runCallback } from './run-callback';
+import { toError } from './values';
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -11,82 +13,87 @@ export function spAsync<T>(options: AsyncStateOptions<T>): SignalAsync<T> {
   const loadingSignal = signal<boolean>(false);
   const errorSignal = signal<Error | null>(null);
 
-  let cachedData: T | null = null;
+  let cache: { data: T } | null = null;
   let cacheExpiry: number | null = null;
   let isStale = false;
   let currentFetch: Promise<T> | null = null;
   let generation = 0;
+  let isFetchOutdated = false;
+  let autoFetchTimer: ReturnType<typeof setTimeout> | null = null;
 
   const isSuccess = computed(() => errorSignal() === null);
   const isError = computed(() => errorSignal() !== null);
 
-  async function executeFetch(
-    retries = 0,
-    fetchGeneration = generation,
-  ): Promise<T> {
-    if (
-      !isStale &&
-      cachedData !== null &&
-      cacheExpiry !== null &&
-      Date.now() < cacheExpiry
-    ) {
-      if (fetchGeneration === generation) {
-        dataSignal.set(cachedData);
-        errorSignal.set(null);
-      }
-      return cachedData;
-    }
+  async function request(fetchGeneration: number): Promise<T> {
+    const retryCount = options.retryCount ?? 0;
 
-    try {
-      if (fetchGeneration === generation) {
-        loadingSignal.set(true);
-        errorSignal.set(null);
-      }
-      const result = await options.fetcher();
-
-      if (fetchGeneration === generation) {
-        if (options.cacheTime && options.cacheTime > 0) {
-          cachedData = result;
-          cacheExpiry = Date.now() + options.cacheTime;
-          isStale = false;
+    for (let retries = 0; ; retries++) {
+      try {
+        return await options.fetcher();
+      } catch (err) {
+        const error = toError(err);
+        if (fetchGeneration !== generation || retries >= retryCount) {
+          throw error;
         }
 
-        dataSignal.set(result);
-        options.onSuccess?.(result);
-      }
-      return result;
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      const retryCount = options.retryCount ?? 0;
-
-      if (fetchGeneration !== generation) {
-        throw error;
-      }
-
-      if (retries < retryCount) {
         await delay(options.retryDelay ?? 1000);
         if (fetchGeneration !== generation) {
           throw error;
         }
-        return executeFetch(retries + 1, fetchGeneration);
-      }
-
-      errorSignal.set(error);
-      options.onError?.(error);
-      throw error;
-    } finally {
-      if (fetchGeneration === generation) {
-        loadingSignal.set(false);
       }
     }
   }
 
+  async function executeFetch(fetchGeneration: number): Promise<T> {
+    if (
+      !isStale &&
+      cache !== null &&
+      cacheExpiry !== null &&
+      Date.now() < cacheExpiry
+    ) {
+      dataSignal.set(cache.data);
+      errorSignal.set(null);
+      return cache.data;
+    }
+
+    loadingSignal.set(true);
+    errorSignal.set(null);
+
+    let result: T;
+    try {
+      result = await request(fetchGeneration);
+    } catch (reason) {
+      const error = reason as Error;
+      if (fetchGeneration === generation) {
+        errorSignal.set(error);
+        loadingSignal.set(false);
+        runCallback('onError', () => options.onError?.(error));
+      }
+      throw error;
+    }
+
+    if (fetchGeneration === generation) {
+      if (options.cacheTime && options.cacheTime > 0 && !isFetchOutdated) {
+        cache = { data: result };
+        cacheExpiry = Date.now() + options.cacheTime;
+        isStale = false;
+      }
+
+      dataSignal.set(result);
+      loadingSignal.set(false);
+      runCallback('onSuccess', () => options.onSuccess?.(result));
+    }
+    return result;
+  }
+
   async function refetch(): Promise<T> {
-    if (currentFetch) {
+    if (currentFetch && !isFetchOutdated) {
       return currentFetch;
     }
 
-    const fetch = executeFetch();
+    generation += 1;
+    isFetchOutdated = false;
+    const fetch = executeFetch(generation);
     currentFetch = fetch;
     try {
       return await fetch;
@@ -100,29 +107,41 @@ export function spAsync<T>(options: AsyncStateOptions<T>): SignalAsync<T> {
   function invalidate(): void {
     isStale = true;
     cacheExpiry = null;
+    isFetchOutdated = currentFetch !== null;
+  }
+
+  function dropFetch(): void {
+    generation += 1;
+    currentFetch = null;
+    isFetchOutdated = false;
+    loadingSignal.set(false);
   }
 
   function reset(): void {
-    generation += 1;
+    dropFetch();
+    if (autoFetchTimer !== null) {
+      clearTimeout(autoFetchTimer);
+      autoFetchTimer = null;
+    }
     dataSignal.set(options.initialValue);
     errorSignal.set(null);
-    loadingSignal.set(false);
-    cachedData = null;
+    cache = null;
     cacheExpiry = null;
     isStale = false;
-    currentFetch = null;
   }
 
   function mutate(newData: T): void {
+    dropFetch();
     dataSignal.set(newData);
     errorSignal.set(null);
-    if (cachedData !== null) {
-      cachedData = newData;
+    if (cache !== null) {
+      cache = { data: newData };
     }
   }
 
   if (options.autoFetch && isBrowser()) {
-    setTimeout(() => {
+    autoFetchTimer = setTimeout(() => {
+      autoFetchTimer = null;
       refetch().catch(() => undefined);
     }, 0);
   }

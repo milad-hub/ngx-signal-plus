@@ -3,6 +3,7 @@
  * @description Tests that SignalBuilder works correctly in environments without browser APIs
  */
 
+import { fakeAsync, tick } from '@angular/core/testing';
 import { SignalBuilder } from './signal-builder';
 import { SignalPlus } from '../models/signal-plus.model';
 
@@ -219,7 +220,7 @@ describe('SignalBuilder - SSR Compatibility', () => {
       }).not.toThrow();
     });
 
-    it('should cleanup debounce timers on unsubscribe', () => {
+    it('should apply a pending debounced write after unsubscribe', fakeAsync(() => {
       const signal: SignalPlus<number> = new SignalBuilder(0)
         .debounce(1000)
         .build();
@@ -232,9 +233,9 @@ describe('SignalBuilder - SSR Compatibility', () => {
       // Cleanup before debounce completes
       unsubscribe();
 
-      // Should not cause issues
-      expect(signal.value).toBeDefined();
-    });
+      tick(1000);
+      expect(signal.value).toBe(10);
+    }));
   });
 
   describe('Complex Chaining with SSR', () => {
