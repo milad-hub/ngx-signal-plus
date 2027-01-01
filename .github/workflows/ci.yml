@@ -17,11 +17,25 @@ env:
   CHROME_BIN: /usr/bin/google-chrome
 
 jobs:
+  dependencies:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
   library:
     name: Library
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20.19.0
@@ -34,8 +48,11 @@ jobs:
   examples:
     name: Examples
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20.19.0
@@ -48,6 +65,7 @@ jobs:
   smoke:
     name: Smoke Angular ${{ matrix.lane }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     continue-on-error: ${{ matrix.status != 'required' }}
     strategy:
       fail-fast: false
@@ -56,9 +74,8 @@ jobs:
           - lane: "16"
             status: required
             note: >-
-              The bottom of the declared peer range. Promoted from xfail in Step
-              3.5, which fixed B5; it must stay green while the range starts at
-              16.
+              The bottom of the declared peer range. It must stay green while the
+              range starts at 16.
           - lane: "21"
             status: required
             note: >-
@@ -66,11 +83,13 @@ jobs:
           - lane: "22"
             status: advisory
             note: >-
-              Outside the declared peer range until Step 7.2 widens it, so this
+              Outside the declared peer range until a release widens it, so this
               lane installs with --legacy-peer-deps and reports for information
               only.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.15.0
