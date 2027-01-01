@@ -159,7 +159,7 @@ export function shareStructure<T>(previous: unknown, next: T): T {
     const copy = (
       Array.isArray(after)
         ? [...after]
-        : Object.assign(Object.create(Object.getPrototypeOf(after)), after)
+        : Object.setPrototypeOf({ ...after }, Object.getPrototypeOf(after))
     ) as Record<string, unknown>;
     const keys = Object.keys(right);
     let isUnchanged =
@@ -168,8 +168,14 @@ export function shareStructure<T>(previous: unknown, next: T): T {
 
     for (const key of keys) {
       const isKnown = Object.prototype.hasOwnProperty.call(left, key);
-      copy[key] = isKnown ? share(left[key], right[key]) : right[key];
-      isUnchanged &&= isKnown && Object.is(copy[key], left[key]);
+      const value = isKnown ? share(left[key], right[key]) : right[key];
+      Object.defineProperty(copy, key, {
+        value,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      });
+      isUnchanged &&= isKnown && Object.is(value, left[key]);
     }
     return isUnchanged ? before : copy;
   };

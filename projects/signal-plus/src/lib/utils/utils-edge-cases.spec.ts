@@ -388,6 +388,46 @@ describe('utility edge cases', () => {
       );
     });
 
+    it('does not let a response change the prototype', () => {
+      const parse = (text: string): { id: number; isAdmin?: boolean } =>
+        JSON.parse(text);
+      const unsafe = '{"id":2,"__proto__":{"isAdmin":true}}';
+      const first = shareStructure(parse('{"id":1}'), parse(unsafe));
+      const second = shareStructure(first, parse(unsafe.replace('2', '3')));
+      for (const shared of [first, second]) {
+        expect(shared.isAdmin).toBeUndefined();
+        expect(Object.getPrototypeOf(shared)).toBe(Object.prototype);
+        expect(Object.keys(shared)).toEqual(['id', '__proto__']);
+      }
+    });
+
+    it('follows a named property of an array', () => {
+      const page = (
+        ids: number[],
+        total?: number,
+      ): number[] & { total?: number } =>
+        Object.assign([...ids], total === undefined ? {} : { total });
+      const first = shareStructure(page([1], 1), page([1, 2], 2));
+      expect(Object.keys(first)).toEqual(['0', '1', 'total']);
+      first.total = 5;
+      expect(first.total).toBe(5);
+      expect(shareStructure(first, page([1, 2])).total).toBeUndefined();
+    });
+
+    it('returns an editable copy of frozen data and keeps a null prototype', () => {
+      const next = Object.freeze(
+        Object.assign(Object.create(null) as Record<string, number>, { a: 2 }),
+      );
+      const previous = Object.assign(
+        Object.create(null) as Record<string, number>,
+        { a: 1 },
+      );
+      const shared = shareStructure<Record<string, number>>(previous, next);
+      shared['a'] = 3;
+      expect(shared['a']).toBe(3);
+      expect(Object.getPrototypeOf(shared)).toBeNull();
+    });
+
     it('notices a missing key and leaves cyclic data alone', () => {
       const next: { a?: number; self?: unknown } = {};
       expect('a' in shareStructure({ a: undefined }, next)).toBe(false);
