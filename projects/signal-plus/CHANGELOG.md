@@ -4,9 +4,9 @@ All notable changes to `ngx-signal-plus` are documented in this file.
 
 This project follows [Semantic Versioning](https://semver.org/) and is formatted using [Keep a Changelog](https://keepachangelog.com/).
 
-Every version heading below is a release of this package, except the seven named in the next paragraph. Each release is published to [npm](https://www.npmjs.com/package/ngx-signal-plus) when its branch merges to `main`, so the newest heading can briefly precede its own publish.
+Every version heading below is a release of this package, except the eight named in the next paragraph. Each release is published to [npm](https://www.npmjs.com/package/ngx-signal-plus) when its branch merges to `main`, so the newest heading can briefly precede its own publish.
 
-A few versions were bumped in this repository and never published. Their changes still reached consumers, inside the next release that actually shipped. Seven of them keep a heading below, so that their changes stay easy to find: **3.0.1** and **3.0.2** are included in 3.0.3, and **3.0.4**, **3.0.5**, **3.0.6**, **3.1.0** and **3.1.1** in 3.2.0. The others are documented under the release that included them: **2.3.0** is included in 2.4.0, **2.9.1** and **2.9.2** in 2.9.3, and **2.9.4**, **2.9.5**, **2.9.6** and **2.9.7** in 3.0.0. 2.9.4, 2.9.5 and 2.9.7 changed only repository tooling and are not described below, because they altered nothing a consumer can observe.
+A few versions were bumped in this repository and never published. Their changes still reached consumers, inside the next release that actually shipped. Eight of them keep a heading below, so that their changes stay easy to find: **3.0.1** and **3.0.2** are included in 3.0.3, and **3.0.4**, **3.0.5**, **3.0.6**, **3.1.0**, **3.1.1** and **3.2.0** in 3.2.1. The others are documented under the release that included them: **2.3.0** is included in 2.4.0, **2.9.1** and **2.9.2** in 2.9.3, and **2.9.4**, **2.9.5**, **2.9.6** and **2.9.7** in 3.0.0. 2.9.4, 2.9.5 and 2.9.7 changed only repository tooling and are not described below, because they altered nothing a consumer can observe.
 
 Versions `1.0.0-beta.0` through `1.2.10` are tagged in git but have no GitHub release page. The entries below — including the combined `1.2.x` heading — are the record for that era; the tags remain for anyone who wants the exact tree.
 
