@@ -127,6 +127,12 @@ Query results expose an idempotent `destroy()` method for manual cleanup. Signal
 
 The package declares Angular peer dependencies for Angular 16 through 21, and both ends of that range are verified on every change by consumer smoke builds that install the packed tarball into a throwaway application. The npm badge above shows the published version. The repository includes build, test, lint, and formatting scripts. Releases follow [Semantic Versioning](https://semver.org/); see the [changelog](https://github.com/milad-hub/ngx-signal-plus/blob/main/projects/signal-plus/CHANGELOG.md) for documented release history.
 
+## Independence and privacy
+
+This is an independent open-source project. It is not affiliated with or endorsed by Google or the Angular team, NgRx, TanStack, or Akita; those names are used only to describe compatibility and to compare approaches.
+
+The library makes no network requests of its own and collects no data. Queries and mutations run the functions your application passes in. It writes to the browser's `localStorage` only for state you choose to persist, under the key you give it, so do not persist secrets there.
+
 ## Deprecation Policy
 
 Deprecated public APIs are marked in JSDoc and announced in the [changelog](https://github.com/milad-hub/ngx-signal-plus/blob/main/projects/signal-plus/CHANGELOG.md). They remain available for at least one MINOR release and are removed only in a MAJOR release.

@@ -229,11 +229,12 @@ to `main`, on every pull request, and on demand. It runs the same gates this
 guide asks you to run locally, so a green pull request means the commands above
 were run for you rather than trusted.
 
-| Job        | Node    | What it runs                                               |
-| ---------- | ------- | ---------------------------------------------------------- |
-| `library`  | 20.19.0 | `build:lib`, `check:lib`, `test:lib:coverage`              |
-| `examples` | 20.19.0 | `build:examples`, `test:examples`, `check:examples`        |
-| `smoke`    | 24.15.0 | `smoke:lib` once per Angular lane, one lane per matrix job |
+| Job            | Node    | What it runs                                               |
+| -------------- | ------- | ---------------------------------------------------------- |
+| `library`      | 20.19.0 | `build:lib`, `check:lib`, `test:lib:coverage`              |
+| `examples`     | 20.19.0 | `build:examples`, `test:examples`, `check:examples`        |
+| `smoke`        | 24.15.0 | `smoke:lib` once per Angular lane, one lane per matrix job |
+| `dependencies` | –       | Dependency review, on pull requests only                   |
 
 The library and examples jobs run on Node 20.19.0, the floor declared in
 `engines`, because a floor nothing runs against is a claim rather than a
@@ -249,15 +250,12 @@ its own red means:
   it fails, the workflow fails, and the change does not land.
 - **Angular 21 is `required`.** It is the top of the declared peer range, and
   the same rule applies.
-- **Angular 22 is `advisory`.** It sits outside the declared peer range until
-  Step 7.2 widens it, so it installs with `--legacy-peer-deps` and reports for
+- **Angular 22 is `advisory`.** It sits outside the declared peer range until a
+  release widens it, so it installs with `--legacy-peer-deps` and reports for
   information only: green with a warning annotation on failure.
 
-Both ends of the declared range are now gates, so a change that breaks either
-end cannot land. Angular 16 was `xfail` from September 5 to September 6, 2026,
-because B5 made it fail for a known and scheduled reason; Step 3.5 fixed B5 and
-promoted the lane in the same change, which is the arrangement that exemption
-was granted under. A lane that carries an `expectedFailure` note in
+Both ends of the declared range are gates, so a change that breaks either end
+turns the workflow red. A lane that carries an `expectedFailure` note in
 `scripts/smoke/targets.json` reports **green with a warning** instead of red,
 and CI raises a notice if it ever passes, asking you to clear the note and
 promote the lane — so a stale exemption cannot survive its own fix silently. No
@@ -487,15 +485,21 @@ Returns:
    - Build the production package: `npm run build:lib`
 
 3. Publishing
-   - Build production version:
+   - Merge the version change into `main`, then tag that commit and push the tag:
      ```bash
-     npm run build:lib
+     git tag v1.2.3
+     git push origin v1.2.3
      ```
-   - Publish to npm:
-     ```bash
-     cd dist/signal-plus
-     npm publish
-     ```
+   - [`.github/workflows/release.yml`](../../.github/workflows/release.yml)
+     stops if the tag does not match the version in `package.json` or the commit
+     is not on `main`. Otherwise it builds, checks, and tests the library, then
+     stages the package on npm
+   - Review the staged package on npmjs.com and approve it with two-factor
+     authentication. Nothing is public before that
    - Create a GitHub release with release notes
+
+The workflow signs in to npm through
+[trusted publishing](https://docs.npmjs.com/trusted-publishers), so no npm token
+is stored in the repository.
 
 Thank you for contributing to ngx-signal-plus!

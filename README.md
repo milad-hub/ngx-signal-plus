@@ -107,6 +107,12 @@ Run the Angular 20 workspace examples locally with `npm run start:examples`. The
 
 The package declares Angular peer dependencies for Angular 16 through 21. The npm badge above shows the published version. Build, test, lint, formatting, and consumer smoke gates run in CI on every push and pull request; the CI badge above shows the state of `main`. Releases follow [Semantic Versioning](https://semver.org/); see the [changelog](projects/signal-plus/CHANGELOG.md) for documented release history.
 
+## Independence and privacy
+
+This is an independent open-source project. It is not affiliated with or endorsed by Google or the Angular team, NgRx, TanStack, or Akita; those names are used only to describe compatibility and to compare approaches.
+
+The library makes no network requests of its own and collects no data. Queries and mutations run the functions your application passes in. It writes to the browser's `localStorage` only for state you choose to persist, under the key you give it, so do not persist secrets there.
+
 ## Deprecation Policy
 
 Deprecated public APIs are marked in JSDoc and announced in the [changelog](projects/signal-plus/CHANGELOG.md). They remain available for at least one MINOR release and are removed only in a MAJOR release.
@@ -197,7 +203,14 @@ range widens, so a failure there is annotated instead of fatal. The [contributin
 guide](projects/signal-plus/CONTRIBUTING.md#continuous-integration) explains the
 reporting rules in full.
 
-Actions are pinned to commit SHAs, and Dependabot updates them weekly.
+Pull requests also get a dependency review, which fails on a newly added
+dependency with a known vulnerability. Actions are pinned to commit SHAs, and
+Dependabot updates them weekly.
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs when a `v*`
+tag is pushed. It builds and tests the tagged commit, then stages the package on
+npm, where the maintainer approves it before it goes live. See the [release
+process](projects/signal-plus/CONTRIBUTING.md#release-process).
 
 ### Quality Rules
 
