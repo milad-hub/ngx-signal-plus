@@ -414,6 +414,14 @@ describe('utility edge cases', () => {
       expect(shareStructure(first, page([1, 2])).total).toBeUndefined();
     });
 
+    it('drops a symbol property that the new data no longer has', () => {
+      const tag = Symbol('tag');
+      const previous: { id: number; [tag]?: string } = { id: 1, [tag]: 'old' };
+      const shared = shareStructure(previous, { id: 1 });
+      expect(Object.getOwnPropertySymbols(shared)).toEqual([]);
+      expect(shared).toEqual({ id: 1 });
+    });
+
     it('returns an editable copy of frozen data and keeps a null prototype', () => {
       const next = Object.freeze(
         Object.assign(Object.create(null) as Record<string, number>, { a: 2 }),
