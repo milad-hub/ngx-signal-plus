@@ -10,3 +10,17 @@ updates:
       actions:
         patterns:
           - "*"
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: chore
+    ignore:
+      - dependency-name: "@angular/cli"
+        versions: [">=21"]
+      - dependency-name: "@angular/build"
+        versions: [">=21"]
+      - dependency-name: "@angular-devkit/build-angular"
+        versions: [">=21"]
