@@ -117,7 +117,7 @@
     "minNode": "24.15.0",
     "moduleResolution": "bundler",
     "legacyPeerDeps": true,
-    "legacyPeerDepsReason": "the published peerDependencies range is >=16.0.0 <22.0.0, so Angular 22 is still outside the declared range; Step 7.2 widens it after verifying the upgrade",
+    "legacyPeerDepsReason": "the published peerDependencies range is >=16.0.0 <22.0.0, so Angular 22 is still outside the declared range; a later release widens it after verifying the upgrade",
     "dependencies": {},
     "devDependencies": {
       "@angular/build": "22.1.7",
