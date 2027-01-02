@@ -140,7 +140,7 @@ README.md            (GitHub-facing)
 The current Angular 20 workspace requires Node.js `>=20.19.0` and npm.
 
 ```bash
-npm install
+npm ci
 ```
 
 ### Common Scripts
