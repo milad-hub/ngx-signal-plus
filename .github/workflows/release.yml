@@ -53,7 +53,7 @@ jobs:
       - run: npm run test:lib:coverage
 
   npm:
-    name: Stage on npm
+    name: Publish to npm
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -72,4 +72,4 @@ jobs:
           path: package
       - env:
           TAG: ${{ github.ref_name }}
-        run: npm stage publish "./package/ngx-signal-plus-${TAG#v}.tgz" --ignore-scripts
+        run: npm publish "./package/ngx-signal-plus-${TAG#v}.tgz" --ignore-scripts

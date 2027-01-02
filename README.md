@@ -207,9 +207,9 @@ dependency with a known vulnerability. Actions are pinned to commit SHAs, and
 Dependabot updates them weekly.
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs when a `v*`
-tag is pushed. It builds and tests the tagged commit, then stages the package on
-npm, where the maintainer approves it before it goes live. See the [release
-process](projects/signal-plus/CONTRIBUTING.md#release-process).
+tag is pushed. It builds and tests the tagged commit, then publishes the package
+to npm. See the
+[release process](projects/signal-plus/CONTRIBUTING.md#release-process).
 
 ### Quality Rules
 
