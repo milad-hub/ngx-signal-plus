@@ -40,7 +40,7 @@ jobs:
         with:
           node-version: 20.19.0
       - run: google-chrome --version
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm run build:lib
       - run: npm run check:lib
       - run: npm run test:lib:coverage
@@ -57,7 +57,7 @@ jobs:
         with:
           node-version: 20.19.0
       - run: google-chrome --version
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm run build:examples
       - run: npm run test:examples
       - run: npm run check:examples
@@ -94,7 +94,7 @@ jobs:
         with:
           node-version: 24.15.0
       - run: google-chrome --version
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - name: Consumer smoke build
         id: smoke
         run: |

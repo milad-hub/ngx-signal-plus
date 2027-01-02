@@ -41,7 +41,7 @@ Use the repository's local Angular CLI through npm scripts; no global Angular CL
    ```
 3. Install dependencies:
    ```bash
-   npm install
+   npm ci
    ```
 4. Set up the upstream remote:
    ```bash
@@ -287,6 +287,11 @@ comment, because a tag can be moved to point at different code.
 npm updates are deliberately left off: security updates are already enabled, and
 a dev-only dependency tree gated on full coverage would produce weekly noise.
 
+`package-lock.json` is committed, and every workflow installs with `npm ci`, so
+your machine, CI, and a release build use the same versions. Commit the lockfile
+with any change to `package.json`; `npm ci` fails when the two disagree. Run
+`npm update` in a pull request of its own to move to newer versions.
+
 ## Pull Request Process
 
 1. Update documentation for any new features
@@ -360,12 +365,9 @@ Run `npm run format:lib` to fix library formatting rather than adjusting code by
 hand to satisfy the checker.
 
 Prettier is pinned to an exact version in `package.json` rather than a `^` range.
-Because `package-lock.json` is deliberately not committed, a range would let CI
-resolve a newer Prettier than your machine has, and a minor release that changes
-one indentation rule then fails the gate on code nobody touched — which is
-exactly what a floating `^3.0.0` did, on a nested binary expression in
-`signal-builder.ts`. Raise the pin as a deliberate change and reformat in the
-same commit; do not widen it back to a range.
+A minor release that changes one indentation rule fails the gate on code nobody
+touched, which is what a floating `^3.0.0` once did. Raise the pin as a
+deliberate change and reformat in the same commit.
 
 ### TypeScript Guidelines
 
@@ -476,7 +478,8 @@ Returns:
      - MINOR: New features, no breaking changes
      - PATCH: Bug fixes, no breaking changes
    - Update CHANGELOG.md
-   - Update package.json version
+   - Update the version in both `package.json` files, then run `npm install` to
+     update the lockfile
 
 2. Testing
    - Run full test suite: `npm run test:lib`
