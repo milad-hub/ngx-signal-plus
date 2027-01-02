@@ -15,6 +15,7 @@ describe('spQuery', () => {
 
   afterEach(() => {
     queryClient.clear();
+    setGlobalQueryClient(new QueryClient());
   });
 
   it('should create a query with basic options', (done) => {
