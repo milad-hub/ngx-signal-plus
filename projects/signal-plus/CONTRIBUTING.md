@@ -508,9 +508,10 @@ Returns:
    - [`.github/workflows/release.yml`](../../.github/workflows/release.yml)
      stops if the tag does not match the version in `package.json` or the commit
      is not on `main`. Otherwise it builds, checks, and tests the library, then
-     stages the package on npm
-   - Review the staged package on npmjs.com and approve it with two-factor
-     authentication. Nothing is public before that
+     publishes the package to npm
+   - Nothing asks for confirmation after the tag is pushed, and a published
+     version number can never be used again. Push the tag only when `main` is
+     ready
    - Create a GitHub release with release notes
 
 The workflow signs in to npm through
