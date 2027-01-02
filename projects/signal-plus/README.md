@@ -1,6 +1,6 @@
 # ngx-signal-plus
 
-[![Angular 16-21](https://img.shields.io/badge/Angular-16--21-dd0031)](https://angular.dev/)
+[![Angular 16-22](https://img.shields.io/badge/Angular-16--22-dd0031)](https://angular.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-97ca00)](https://github.com/milad-hub/ngx-signal-plus/blob/main/LICENSE)
 [![npm version](https://img.shields.io/npm/v/ngx-signal-plus.svg)](https://www.npmjs.com/package/ngx-signal-plus)
 
@@ -47,7 +47,7 @@ It is opt-in and nothing breaks without it — every entry point falls back to t
 
 ## Requirements
 
-- Angular peer dependencies: `>=16.0.0 <22.0.0`
+- Angular peer dependencies: `>=16.0.0 <23.0.0`
 - Node.js `>=18.13.0`
 - A TypeScript version supported by your Angular version
 
@@ -125,7 +125,7 @@ Query results expose an idempotent `destroy()` method for manual cleanup. Signal
 
 ## Project Status
 
-The package declares Angular peer dependencies for Angular 16 through 21, and both ends of that range are verified on every change by consumer smoke builds that install the packed tarball into a throwaway application. The npm badge above shows the published version. The repository includes build, test, lint, and formatting scripts. Releases follow [Semantic Versioning](https://semver.org/); see the [changelog](https://github.com/milad-hub/ngx-signal-plus/blob/main/projects/signal-plus/CHANGELOG.md) for documented release history.
+The package declares Angular peer dependencies for Angular 16 through 22, and both ends of that range are verified on every change by consumer smoke builds that install the packed tarball into a throwaway application. The npm badge above shows the published version. The repository includes build, test, lint, and formatting scripts. Releases follow [Semantic Versioning](https://semver.org/); see the [changelog](https://github.com/milad-hub/ngx-signal-plus/blob/main/projects/signal-plus/CHANGELOG.md) for documented release history.
 
 ## Independence and privacy
 

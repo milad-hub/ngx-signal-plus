@@ -157,8 +157,8 @@ npm run smoke:lib -- --skip-pack           # reuse the tarball from the previous
 npm run smoke:lib -- --legacy-peer-deps    # ignore the declared peer range while installing
 ```
 
-The default lanes are Angular 16 and 21 — the ends of the declared peer range —
-plus Angular 22, the next major. Reach for `--legacy-peer-deps` when a lane fails
+The default lanes are Angular 16 and 22 — the ends of the declared peer range —
+plus Angular 21. Reach for `--legacy-peer-deps` when a lane fails
 during install: if the lane then installs and passes, the defect is in
 `peerDependencies` rather than in the library, and the two should never be
 reported as the same thing.
@@ -248,11 +248,14 @@ its own red means:
 
 - **Angular 16 is `required`.** It is the bottom of the declared peer range. If
   it fails, the workflow fails, and the change does not land.
-- **Angular 21 is `required`.** It is the top of the declared peer range, and
-  the same rule applies.
-- **Angular 22 is `advisory`.** It sits outside the declared peer range until a
-  release widens it, so it installs with `--legacy-peer-deps` and reports for
-  information only: green with a warning annotation on failure.
+- **Angular 21 is `required`.** It is the previous major, inside the declared
+  peer range, and the same rule applies.
+- **Angular 22 is `required`.** It is the top of the declared peer range, and the
+  same rule applies.
+
+An `advisory` lane suits the next major while it is outside the peer range: it
+installs with `--legacy-peer-deps` and reports green with a warning on failure.
+No lane is advisory today.
 
 Both ends of the declared range are gates, so a change that breaks either end
 turns the workflow red. A lane that carries an `expectedFailure` note in

@@ -79,13 +79,12 @@ jobs:
           - lane: "21"
             status: required
             note: >-
-              The top of the declared peer range. It must stay green.
+              The previous Angular major, inside the declared peer range. It must
+              stay green.
           - lane: "22"
-            status: advisory
+            status: required
             note: >-
-              Outside the declared peer range until a release widens it, so this
-              lane installs with --legacy-peer-deps and reports for information
-              only.
+              The top of the declared peer range. It must stay green.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
