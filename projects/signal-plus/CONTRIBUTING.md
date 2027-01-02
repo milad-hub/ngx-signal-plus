@@ -296,6 +296,11 @@ your machine, CI, and a release build use the same versions. Commit the lockfile
 with any change to `package.json`; `npm ci` fails when the two disagree. Run
 `npm update` in a pull request of its own to move to newer versions.
 
+`overrides` in `package.json` raises development tools to patched versions that
+Angular 20 does not ask for yet. Remove an entry once the toolchain asks for a
+patched version itself. `tar` 8 and `domutils` 4 are left out on purpose: the
+first breaks the Angular CLI, the second the production build.
+
 ## Pull Request Process
 
 1. Update documentation for any new features
