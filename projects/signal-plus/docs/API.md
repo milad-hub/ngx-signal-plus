@@ -33,7 +33,7 @@ For interactive Angular 20 examples, see the [examples application](../../exampl
 
 ## Requirements
 
-- Angular 16 through 21
+- Angular 16 through 22
 - A TypeScript version supported by your Angular version
 
 ## Install

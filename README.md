@@ -1,7 +1,7 @@
 # ngx-signal-plus
 
 [![CI](https://github.com/milad-hub/ngx-signal-plus/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/milad-hub/ngx-signal-plus/actions/workflows/ci.yml)
-[![Angular 16-21](https://img.shields.io/badge/Angular-16--21-dd0031)](https://angular.dev/)
+[![Angular 16-22](https://img.shields.io/badge/Angular-16--22-dd0031)](https://angular.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-97ca00)](LICENSE)
 [![npm version](https://img.shields.io/npm/v/ngx-signal-plus.svg)](https://www.npmjs.com/package/ngx-signal-plus)
 
@@ -26,7 +26,7 @@ npm install ngx-signal-plus
 
 ## Requirements
 
-- Angular peer dependencies: `>=16.0.0 <22.0.0`
+- Angular peer dependencies: `>=16.0.0 <23.0.0`
 - Node.js `>=18.13.0`
 - A TypeScript version supported by your Angular version
 
@@ -105,7 +105,7 @@ Run the Angular 20 workspace examples locally with `npm run start:examples`. The
 
 ## Project Status
 
-The package declares Angular peer dependencies for Angular 16 through 21. The npm badge above shows the published version. Build, test, lint, formatting, and consumer smoke gates run in CI on every push and pull request; the CI badge above shows the state of `main`. Releases follow [Semantic Versioning](https://semver.org/); see the [changelog](projects/signal-plus/CHANGELOG.md) for documented release history.
+The package declares Angular peer dependencies for Angular 16 through 22. The npm badge above shows the published version. Build, test, lint, formatting, and consumer smoke gates run in CI on every push and pull request; the CI badge above shows the state of `main`. Releases follow [Semantic Versioning](https://semver.org/); see the [changelog](projects/signal-plus/CHANGELOG.md) for documented release history.
 
 ## Independence and privacy
 
@@ -171,8 +171,8 @@ npm run smoke:lib -- --skip-pack           # reuse the tarball from the previous
 npm run smoke:lib -- --legacy-peer-deps    # ignore the declared peer range while installing
 ```
 
-The default lanes are Angular 16 and 21, the ends of the declared peer range,
-plus Angular 22, the next major. An Angular 20 control lane matching the
+The default lanes are Angular 16 and 22, the ends of the declared peer range,
+plus Angular 21. An Angular 20 control lane matching the
 workspace is available through `--only=20`; it is the fastest way to tell a real
 defect apart from a broken harness. `--legacy-peer-deps` separates a manifest
 problem from a code problem: if a lane installs and passes only with that flag,
@@ -198,8 +198,7 @@ above run locally: `library` (build, lint, format, specs, coverage) and
 `examples` (build, specs, lint, format) on Node 20.19.0, the floor declared in
 `engines`, and `smoke`, one matrix job per Angular lane, on Node 24.15.0.
 
-The Angular 16 and 21 lanes are required. Angular 22 is advisory until the peer
-range widens, so a failure there is annotated instead of fatal. The [contributing
+All three lanes, Angular 16, 21, and 22, are required. The [contributing
 guide](projects/signal-plus/CONTRIBUTING.md#continuous-integration) explains the
 reporting rules in full.
 

@@ -10,6 +10,12 @@ A few versions were bumped in this repository and never published. Their changes
 
 Versions `1.0.0-beta.0` through `1.2.10` are tagged in git but have no GitHub release page. The entries below — including the combined `1.2.x` heading — are the record for that era; the tags remain for anyone who wants the exact tree.
 
+## [3.3.0]
+
+### Added
+
+- **Angular 22 is supported.** The peer range is now `>=16.0.0 <23.0.0` for `@angular/common` and `@angular/core`. Installing the library in an Angular 22 application used to fail with `ERESOLVE`. The library code is the same as in 3.2.2.
+
 ## [3.2.2]
 
 The library code is the same as in 3.2.1.
