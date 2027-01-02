@@ -286,6 +286,10 @@ comment, because a tag can be moved to point at different code.
 `github-actions` ecosystem weekly and groups the bumps into one pull request.
 npm updates are deliberately left off: security updates are already enabled, and
 a dev-only dependency tree gated on full coverage would produce weekly noise.
+Security updates skip version 21 and later of the Angular CLI and build packages.
+They would move only part of the toolchain to a new major version, which does not
+build; raise the whole workspace together instead, and raise the limit in
+`dependabot.yml` with it. The alerts stay visible either way.
 
 `package-lock.json` is committed, and every workflow installs with `npm ci`, so
 your machine, CI, and a release build use the same versions. Commit the lockfile
